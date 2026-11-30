@@ -390,13 +390,38 @@ def _multiselect(label: str, options: list, key: str) -> list:
     return st.multiselect(label, options, default=options, key=key)
 
 
+def _persistent_multiselect(label: str, options: list, key: str) -> list:
+    if not options:
+        return []
+    if key not in st.session_state:
+        st.session_state[key] = options
+    else:
+        current = st.session_state.get(key, [])
+        valid = [value for value in current if value in options]
+        if current and not valid:
+            valid = options
+        st.session_state[key] = valid
+    return st.multiselect(label, options, key=key)
+
+
 def _select_all_models_multiselect(label: str, options: list, key: str) -> list:
     if not options:
         return []
     select_all_key = f"{key}_select_all"
+    if key not in st.session_state:
+        st.session_state[key] = options
+    else:
+        current = st.session_state.get(key, [])
+        valid = [model for model in current if model in options]
+        if current and not valid:
+            valid = options
+        st.session_state[key] = valid
     if select_all_key not in st.session_state:
-        selected = st.session_state.get(key, options)
-        st.session_state[select_all_key] = set(selected) == set(options)
+        st.session_state[select_all_key] = (
+            set(st.session_state[key]) == set(options)
+        )
+    elif st.session_state.get(select_all_key):
+        st.session_state[key] = options
 
     def _sync_select_all():
         st.session_state[select_all_key] = (
@@ -410,7 +435,6 @@ def _select_all_models_multiselect(label: str, options: list, key: str) -> list:
     selected = st.multiselect(
         label,
         options,
-        default=options,
         key=key,
         on_change=_sync_select_all,
     )
@@ -454,16 +478,19 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
     )
     task_options = [(task, _task_label(task)) for task in task_values]
     task_labels = [label for _, label in task_options]
-    task_key = _selection_key("omni_task", accelerators)
-    if task_key in st.session_state:
-        st.session_state[task_key] = [
-            label for label in st.session_state[task_key] if label in task_labels
-        ]
+    task_key = "omni_task"
+    if task_key not in st.session_state:
+        st.session_state[task_key] = task_labels
+    else:
+        current_tasks = st.session_state.get(task_key, [])
+        valid_tasks = [label for label in current_tasks if label in task_labels]
+        if current_tasks and not valid_tasks:
+            valid_tasks = task_labels
+        st.session_state[task_key] = valid_tasks
     with filter_col2:
         selected_task_labels = st.multiselect(
             "2️⃣ Select Task(s)",
             task_labels,
-            default=task_labels,
             key=task_key,
             help=TASK_HELP,
         )
@@ -473,44 +500,29 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
         if selected_tasks:
             filtered = filtered[filtered["task_type"].isin(selected_tasks)]
 
-        dataset_key = _selection_key(
-            "omni_dataset", accelerators, selected_tasks
-        )
         dataset_options = _values(filtered, "dataset_filter")
-        if dataset_key in st.session_state:
-            st.session_state[dataset_key] = [
-                dataset
-                for dataset in st.session_state[dataset_key]
-                if dataset in dataset_options
-            ]
-        datasets = _multiselect(
+        datasets = _persistent_multiselect(
             "3️⃣ Select Dataset(s)",
             dataset_options,
-            dataset_key,
+            "omni_dataset",
         )
         if datasets:
             filtered = filtered[filtered["dataset_filter"].isin(datasets)]
 
     with filter_col3:
-        versions = _multiselect(
-            "4️⃣ Select Version(s)", _values(filtered, "runtime_version"),
-            _selection_key(
-                "omni_version", accelerators, selected_tasks, datasets
-            ),
+        versions = _persistent_multiselect(
+            "4️⃣ Select Version(s)",
+            _values(filtered, "runtime_version"),
+            "omni_version",
         )
         if versions:
             filtered = filtered[filtered["runtime_version"].isin(versions)]
 
     with filter_col4:
-        generators = _multiselect(
-            "5️⃣ Select Load Generator(s)", _values(filtered, "load_generator"),
-            _selection_key(
-                "omni_generator",
-                accelerators,
-                selected_tasks,
-                datasets,
-                versions,
-            ),
+        generators = _persistent_multiselect(
+            "5️⃣ Select Load Generator(s)",
+            _values(filtered, "load_generator"),
+            "omni_load_generator",
         )
         if generators:
             filtered = filtered[filtered["load_generator"].isin(generators)]
@@ -518,30 +530,16 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
         models = _select_all_models_multiselect(
             "6️⃣ Select Model(s)",
             model_options,
-            _selection_key(
-                "omni_model",
-                accelerators,
-                selected_tasks,
-                datasets,
-                versions,
-                generators,
-            ),
+            "omni_model",
         )
         if models:
             filtered = filtered[filtered["model"].isin(models)]
 
     with filter_col5:
-        tps = _multiselect(
-            "7️⃣ Select TP Size(s)", _values(filtered, "tp"),
-            _selection_key(
-                "omni_tp",
-                accelerators,
-                selected_tasks,
-                datasets,
-                versions,
-                generators,
-                models,
-            ),
+        tps = _persistent_multiselect(
+            "7️⃣ Select TP Size(s)",
+            _values(filtered, "tp"),
+            "omni_tp",
         )
         if tps:
             filtered = filtered[filtered["tp"].isin(tps)]

@@ -331,3 +331,9 @@ Still open: Q2/Q3 (page scope and graph-selection semantics), TP/version labelin
 - TTS legacy rows with a blank dataset appear as `(unspecified)`, so selecting all datasets does not drop them.
 - Compare Versions continues to use the raw dataset field for per-task matching.
 - Task tooltip is now a bullet list, one task per line.
+
+## Checkpoint 18 — persistent filter selections
+
+- Filter widgets now use stable keys instead of keys derived from upstream selections.
+- Changing an upstream filter no longer resets downstream choices; valid selections are preserved and only invalid values are pruned.
+- Verified: selecting two models produced 6 traces; removing v0.22 and v0.24 preserved the two models and reduced the chart to 4 traces. Select All Models then restored all models while keeping the two-version filter (8 traces).
