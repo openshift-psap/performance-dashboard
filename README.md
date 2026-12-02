@@ -164,9 +164,9 @@ See [Code Quality Documentation](docs/CODE_QUALITY.md) for detailed information.
    podman build -f Dockerfile.openshift -t performance-dashboard .
    ```
 
-2. **Run locally**:
+2. **Run locally** with an env file containing your S3 settings and credentials:
    ```bash
-   podman run -p 8501:8501 performance-dashboard
+   podman run --env-file .env -p 8501:8501 performance-dashboard
    ```
 
 ### OpenShift Deployment
@@ -176,7 +176,7 @@ See [Code Quality Documentation](docs/CODE_QUALITY.md) for detailed information.
 - OpenShift CLI (`oc`) installed and configured
 - Access to an OpenShift cluster with permissions to create projects
 - Container registry access (quay.io or internal registry)
-- Latest CSV data file in the project directory
+- S3 access for the deployment to read the RHAIIS, LLM-D, and CPU benchmark CSVs
 
 #### Step-by-Step Deployment
 
@@ -186,22 +186,14 @@ See [Code Quality Documentation](docs/CODE_QUALITY.md) for detailed information.
    oc new-project rhaiis-dashboard --display-name="RHAIIS Performance Dashboard"
    ```
 
-2. **Prepare your data**:
-
-   ```bash
-   # Ensure you have the latest consolidated_dashboard.csv (RHAIIS) in the root directory
-   # You can download it from the AWS S3 bucket or generate it using the scripts
-
-   # Ensure you have llmd-dashboard.csv (LLM-D) in the root directory
-
-   # MLPerf data files are included in mlperf-data/ directory
-   # Dataset summaries are in mlperf-data/summaries/
-   ```
+2. **Configure data access**. Set `S3_BUCKET`, `S3_KEY`, `S3_KEY_LLMD`,
+   `S3_KEY_CPU`, and `S3_REGION` in the deployment and supply the S3
+   credentials through an OpenShift Secret.
 
 3. **Build and push the container image**:
 
    ```bash
-   # Build the container image with your data
+   # Build the container image
    podman build -f Dockerfile.openshift -t quay.io/your-username/rhaiis-dashboard:latest .
 
    # Push to your container registry
@@ -228,6 +220,27 @@ See [Code Quality Documentation](docs/CODE_QUALITY.md) for detailed information.
    ```
 
 #### Updating the Dashboard
+
+**Intlab production** publishes automatically after CI passes on an upstream push
+to `main`, including merges. The `intlab-production` GitHub environment must
+allow the `main` branch and contain `QUAY_USERNAME` and `QUAY_TOKEN` for the
+Quay robot with write access to `haumesh/rhaiis-dashboard`. The workflow
+publishes the Git SHA tag and updates `:intlab` for the current branch tip.
+
+After the first successful publish, set up the image trigger once:
+
+```bash
+oc apply -f deploy/openshift-imagestream-intlab-production.yaml
+oc -n perf-aidashboard import-image rhaiis-dashboard:intlab
+oc -n perf-aidashboard set triggers deployment/perf-aidashboard \
+  --from-image=rhaiis-dashboard:intlab -c dashboard
+```
+
+Confirm the deployment's `dashboard` container has the imported image digest,
+then check `oc -n perf-aidashboard rollout status deployment/perf-aidashboard`.
+Subsequent image updates are picked up on the cluster's scheduled import interval.
+
+For other deployments, use the following update steps.
 
 **Option 1: Update Data via S3 (Recommended for data-only changes)**
 
