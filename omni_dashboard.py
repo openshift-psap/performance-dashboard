@@ -6,6 +6,7 @@ same S3/local-CSV loading pattern as ``llmd_dashboard.py`` and keeps the
 RHAIIS sidebar navigation shell.
 """
 
+import hashlib
 import logging
 import os
 import re
@@ -19,6 +20,12 @@ import pandas as pd
 import plotly.express as px
 import plotly.io as pio
 import streamlit as st
+
+from dashboard_taxonomy import (
+    MARKER_SYMBOLS,
+    add_trace_metadata,
+    deterministic_color_map,
+)
 
 if "plotly_white_light" not in pio.templates:
     pio.templates["plotly_white_light"] = pio.templates["plotly_white"]
@@ -100,11 +107,33 @@ TASK_HELP = (
 def _task_label(value: str) -> str:
     return TASK_TYPE_LABELS.get(str(value), str(value))
 
+
+def _omni_legend_label(row: pd.Series) -> str:
+    label = " | ".join(
+        [
+            str(row.get("model_short") or row.get("model") or "?"),
+            str(row.get("runtime_version") or "?"),
+            str(row.get("profile") or "?"),
+            str(row.get("experiment_phase") or "?"),
+            _task_label(row.get("task_type")),
+            str(row.get("dataset") or "?"),
+        ]
+    )
+    uuid = str(row.get("uuid") or "").strip()
+    if uuid and row.get("line_style") in ("dot", "dashdot"):
+        label += " | run " + uuid[:8]
+    return label
+
 PLOT_CUSTOM_DATA = [
-    "model",
+    "accelerator",
+    "model_short",
     "runtime_version",
-    "load_generator",
-    "concurrency_label",
+    "profile",
+    "task_type",
+    "dataset",
+    "concurrency",
+    "deployment_uuid",
+    "experiment_phase",
 ]
 
 # Default Filtered Data view. The full row stays available via the CSV download
@@ -944,53 +973,225 @@ def _performance_plots(df: pd.DataFrame):
         st.info(f"No data available for '{y_label}' with these filters.")
         return
 
+    # One trace per deployment. Configurations share a color; a non-default
+    # profile is dashed, and repeated deployments are dotted/dash-dot with
+    # CI repeats faded, matching the RHAIIS duplicate-run treatment.
+    sub["model_short"] = sub["model"].astype(str).str.split("/").str[-1]
+    sub["version"] = sub["runtime_version"]
+    sub["TP"] = pd.to_numeric(sub["tp"], errors="coerce")
+    sub["uuid"] = sub["deployment_uuid"].fillna("").astype(str).str.strip()
+    sub["run_identifier"] = (
+        sub["accelerator"].fillna("?").astype(str)
+        + " | "
+        + sub["model_short"]
+        + " | "
+        + sub["profile"].fillna("?").astype(str)
+        + " | "
+        + sub["runtime_version"].fillna("?").astype(str)
+        + " | "
+        + sub["task_type"].fillna("?").astype(str)
+        + " | "
+        + sub["dataset"].fillna("?").astype(str)
+    )
+    sub["runtime_args"] = (
+        "profile="
+        + sub["profile"].fillna("").astype(str)
+        + ";response_format="
+        + sub["response_format"].fillna("").astype(str)
+        + ";image="
+        + sub["image_tag"].fillna("").astype(str)
+        + ";tokenizer_override="
+        + sub["tokenizer_override"].fillna("").astype(str)
+    )
+    sub = add_trace_metadata(
+        sub,
+        series_column="run_identifier",
+        legend_options={
+            "include_accelerator": True,
+            "include_model": True,
+            "include_profile": True,
+            "include_label": False,
+            "include_tp": True,
+            "include_dp": False,
+        },
+    )
+    is_non_default_profile = (
+        sub["profile"].fillna("").astype(str).str.lower().ne("default")
+    )
+    sub.loc[is_non_default_profile & sub["line_style"].eq("solid"), "line_style"] = (
+        "dash"
+    )
+    sub.loc[is_non_default_profile & sub["line_style"].eq("dot"), "line_style"] = (
+        "dashdot"
+    )
+    repeated = sub["line_style"].isin(["dot", "dashdot"]) & sub["uuid"].ne("")
+    sub.loc[repeated, "line_opacity"] = 1.0
+    sub.loc[repeated & sub["experiment_phase"].eq("ci"), "line_opacity"] = 0.45
+    sub["legend_label"] = sub.apply(_omni_legend_label, axis=1)
+
+    default_color_map = deterministic_color_map(sub["run_identifier"])
+    default_shape_map = dict.fromkeys(
+        sorted(sub["run_identifier"].unique()), "circle"
+    )
+    custom_colors = dict(st.session_state.get("omni_perf_custom_colors", {}))
+    custom_shapes = {
+        key: value
+        for key, value in st.session_state.get("omni_perf_custom_shapes", {}).items()
+        if value in MARKER_SYMBOLS
+    }
+    customizable_series = sorted(
+        sub.loc[
+            sub["line_style"].isin(["dot", "dashdot"]), "run_identifier"
+        ].unique()
+    )
+
     fig = px.line(
-        sub.sort_values([x_axis, "series"]),
+        sub.sort_values([x_axis, "trace_label"]),
         x=x_axis,
         y=y_axis,
-        color="series",
+        color="trace_label",
         markers=True,
         title=f"<b>{y_label} vs {x_label}</b>",
-        labels={x_axis: x_label, y_axis: y_label, "series": "Run"},
+        labels={x_axis: x_label, y_axis: y_label, "trace_label": "Run"},
         custom_data=PLOT_CUSTOM_DATA,
         template="plotly_white_light",
+        category_orders={"trace_label": sub["trace_label"].unique().tolist()},
     )
     for trace in fig.data:
+        trace_rows = sub[sub["trace_label"] == trace.name]
+        if trace_rows.empty:
+            continue
+        first = trace_rows.iloc[0]
+        color = custom_colors.get(
+            first["run_identifier"], default_color_map[first["run_identifier"]]
+        )
+        trace.meta = first["trace_label"]
+        trace.name = first["legend_label"]
+        trace.line.color = color
+        trace.line.dash = first["line_style"]
         trace.line.width = 2
         trace.marker.size = 10
+        trace.marker.symbol = custom_shapes.get(
+            first["run_identifier"], default_shape_map[first["run_identifier"]]
+        )
+        trace.marker.color = color
         trace.marker.line = {"width": 1, "color": "white"}
+        trace.opacity = float(first["line_opacity"])
+        trace.legendgroup = first["run_identifier"]
         trace.hovertemplate = (
             f"{x_label}: %{{x}}<br>"
             f"{y_label}: %{{y}}<br>"
-            "Model: %{customdata[0]}<br>"
-            "Version: %{customdata[1]}<br>"
-            "Load generator: %{customdata[2]}<br>"
-            "Concurrency: %{customdata[3]}<extra></extra>"
+            "Accelerator: %{customdata[0]}<br>"
+            "Model: %{customdata[1]}<br>"
+            "Version: %{customdata[2]}<br>"
+            "Profile: %{customdata[3]}<br>"
+            "Task: %{customdata[4]}<br>"
+            "Dataset: %{customdata[5]}<br>"
+            "Concurrency: %{customdata[6]}<br>"
+            "Phase: %{customdata[8]}<br>"
+            "UUID: %{customdata[7]}<extra></extra>"
         )
     fig.update_layout(
         hovermode="closest",
-        legend_title_text="Run Details (Model | Version | Load generator)",
+        legend_title_text=(
+            "Run Details (Accelerator | Model | Version | Profile | Task | Dataset | TP)"
+        ),
+        legend={"font": {"size": 12}, "itemwidth": 42},
         height=560,
-        margin={"l": 80, "r": 250, "t": 110, "b": 60},
-        title={"font": {"size": 18}, "x": 0.02, "xanchor": "left", "y": 0.94, "yanchor": "top"},
+        margin={"l": 80, "r": 320, "t": 110, "b": 60},
+        title={
+            "font": {"size": 18},
+            "x": 0.02,
+            "xanchor": "left",
+            "y": 0.94,
+            "yanchor": "top",
+        },
     )
 
-    series_options = sorted(sub["series"].unique())
+    if customizable_series:
+        with st.expander("🎨 Customize", expanded=False):
+            st.caption(
+                "Repeated deployments use dotted (or dash-dot for a non-default "
+                "profile) lines. Choose a shared color and marker shape for a "
+                "repeated configuration."
+            )
+            series_labels = {
+                key: sub.loc[sub["run_identifier"] == key, "legend_label"]
+                .iloc[0]
+                .split(" | run ", 1)[0]
+                for key in customizable_series
+            }
+            selected_series = st.selectbox(
+                "Repeated configuration",
+                customizable_series,
+                format_func=lambda key: series_labels[key],
+                key="omni_perf_customize_series",
+            )
+            color_key = "omni_perf_color_" + hashlib.sha1(
+                selected_series.encode()
+            ).hexdigest()[:10]
+            shape_key = "omni_perf_shape_" + hashlib.sha1(
+                selected_series.encode()
+            ).hexdigest()[:10]
+            selected_color = st.color_picker(
+                "Line color",
+                custom_colors.get(
+                    selected_series, default_color_map[selected_series]
+                ),
+                key=color_key,
+            )
+            current_shape = custom_shapes.get(selected_series, "circle")
+            selected_shape = st.selectbox(
+                "Marker shape",
+                MARKER_SYMBOLS,
+                index=(
+                    MARKER_SYMBOLS.index(current_shape)
+                    if current_shape in MARKER_SYMBOLS
+                    else 0
+                ),
+                key=shape_key,
+            )
+            custom_colors[selected_series] = selected_color
+            custom_shapes[selected_series] = selected_shape
+            st.session_state["omni_perf_custom_colors"] = custom_colors
+            st.session_state["omni_perf_custom_shapes"] = custom_shapes
+            for trace in fig.data:
+                trace_rows = sub[sub["trace_label"] == trace.meta]
+                if trace_rows.empty:
+                    continue
+                first = trace_rows.iloc[0]
+                if first["run_identifier"] != selected_series:
+                    continue
+                trace.line.color = selected_color
+                trace.marker.color = selected_color
+                trace.marker.symbol = selected_shape
+
+    trace_labels = (
+        sub.drop_duplicates("trace_label")
+        .set_index("trace_label")["legend_label"]
+        .to_dict()
+    )
+    series_options = sorted(sub["trace_label"].unique())
     if "omni_perf_lines" in st.session_state:
         st.session_state["omni_perf_lines"] = [
-            line for line in st.session_state["omni_perf_lines"] if line in series_options
+            line
+            for line in st.session_state["omni_perf_lines"]
+            if line in series_options
         ]
     selected_lines = st.multiselect(
-        "Plot lines to compare", series_options, key="omni_perf_lines"
+        "Plot lines to compare",
+        series_options,
+        key="omni_perf_lines",
+        format_func=lambda key: trace_labels.get(key, key),
     )
 
     def _merge_plot_selection():
         points = st.session_state["omni_perf_chart"]["selection"]["points"]
         merged = set(st.session_state.get("omni_perf_lines", []))
         for point in points or []:
-            custom = point.get("customdata") if isinstance(point, dict) else []
-            if custom and len(custom) >= 3:
-                merged.add(f"{custom[0]} | {custom[1]} | {custom[2]}")
+            curve = point.get("curveNumber") if isinstance(point, dict) else None
+            if curve is not None and 0 <= curve < len(fig.data):
+                merged.add(fig.data[curve].meta or fig.data[curve].name)
         st.session_state["omni_perf_lines"] = sorted(merged)
 
     def _clear_comparison():
@@ -1006,14 +1207,15 @@ def _performance_plots(df: pd.DataFrame):
     )
     st.caption(
         "Click points, or box/lasso-select an area, to add lines to the comparison. "
-        "You can also choose lines below."
+        "Dashed = non-default profile; dotted/dash-dot = repeated deployment; "
+        "faded dots = smoke/CI repeats. You can also choose lines below."
     )
 
     st.subheader("📄 Filtered Data for Plot Lines")
     st.caption("The table shows the source rows for the selected plot lines.")
     if selected_lines:
         selected_view = _blank_nan(
-            _display_frame(sub[sub["series"].isin(selected_lines)])
+            _display_frame(sub[sub["trace_label"].isin(selected_lines)])
         )
         st.dataframe(
             selected_view,
