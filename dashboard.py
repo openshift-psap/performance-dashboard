@@ -2693,6 +2693,12 @@ def render_overview_section(df):
         upstream=ov_upstream,
         additional=ov_additional,
     )
+    if data["total_cmp"] == 0:
+        st.info(
+            "No matching benchmark configurations with comparable throughput were "
+            f"found for {ov_current} vs {ov_previous}."
+        )
+        return
 
     # ── Row 1: Top-level KPI cards ──────────────────────────────────
     c1, c2, c3 = st.columns(3)
