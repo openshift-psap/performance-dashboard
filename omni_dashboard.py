@@ -137,11 +137,22 @@ def _display_frame(frame: pd.DataFrame) -> pd.DataFrame:
 def _mlflow_link(row: pd.Series):
     run_id = str(row.get("mlflow_run_id") or "").strip()
     if not run_id or run_id.lower() in ("nan", "none") or not MLFLOW_BASE_URL:
-        return None
+        return ""
     return (
         f"{MLFLOW_BASE_URL}/#/experiments/{OMNI_MLFLOW_EXPERIMENT_ID}"
         f"/runs/{run_id}/artifacts?workspace={MLFLOW_WORKSPACE}"
     )
+
+
+def _blank_nan(frame: pd.DataFrame) -> pd.DataFrame:
+    """Render missing numeric cells as blanks instead of 'None'."""
+    display = frame.copy()
+    for column in display.columns:
+        if pd.api.types.is_float_dtype(display[column]):
+            display[column] = display[column].astype(object).where(
+                display[column].notna(), ""
+            )
+    return display
 
 
 def _link_column_config(frame: pd.DataFrame):
@@ -1001,7 +1012,9 @@ def _performance_plots(df: pd.DataFrame):
     st.subheader("📄 Filtered Data for Plot Lines")
     st.caption("The table shows the source rows for the selected plot lines.")
     if selected_lines:
-        selected_view = _display_frame(sub[sub["series"].isin(selected_lines)])
+        selected_view = _blank_nan(
+            _display_frame(sub[sub["series"].isin(selected_lines)])
+        )
         st.dataframe(
             selected_view,
             use_container_width=True,
@@ -1723,7 +1736,7 @@ def _compare_versions(df: pd.DataFrame):
 def _filtered_data(df: pd.DataFrame):
     st.subheader("📄 Filtered Data")
     show_all = st.toggle("Show all columns", value=False, key="omni_filtered_show_all")
-    view = df if show_all else _display_frame(df)
+    view = _blank_nan(df if show_all else _display_frame(df))
     st.dataframe(
         view,
         use_container_width=True,
