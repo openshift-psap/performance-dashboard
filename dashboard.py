@@ -377,6 +377,45 @@ def _available_overview_versions(versions):
     )
 
 
+def _overview_source_version_series(df):
+    """Return each row's original version before suffixes were split into labels."""
+    versions = df["version"].astype("string").str.strip()
+    if "legacy_version" not in df.columns:
+        return versions
+
+    original_versions = df["legacy_version"].astype("string").str.strip()
+    return original_versions.where(original_versions.fillna("").ne(""), versions)
+
+
+def _overview_version_mask(df, versions):
+    """Match only rows whose original version exactly matches a selection."""
+    exact_versions = {
+        str(version).strip()
+        for version in versions
+        if version is not None and not pd.isna(version)
+    }
+    return _overview_source_version_series(df).isin(exact_versions)
+
+
+def _overview_rows_for_versions(df, versions):
+    """Return Overview rows matching the selected source version strings exactly."""
+    return df.loc[_overview_version_mask(df, versions)].copy()
+
+
+def _default_overview_pair(available_versions):
+    """Return the first configured pair with exact data for both versions."""
+    available_versions = set(available_versions)
+    return next(
+        (
+            pair
+            for pair in OVERVIEW_RELEASE_PAIRS
+            if pair["current"] in available_versions
+            and pair["previous"] in available_versions
+        ),
+        None,
+    )
+
+
 def read_s3_object(bucket: str, key: str, region: str = "us-east-1") -> bytes:
     """Read an S3 object using configured, IAM, or anonymous access."""
     try:
@@ -1100,11 +1139,16 @@ def _compute_overview_data(
             "higher_is_better": False,
         },
     }
+    total_tput_cfg = {
+        "column": "total_tok/sec",
+        "aggregation": "geom_mean",
+        "higher_is_better": True,
+    }
 
-    df_curr = df[df["version"] == CURRENT].copy()
-    df_prev = df[df["version"] == PREVIOUS].copy()
-    df_parity = df[df["version"] == (parity_current or CURRENT)].copy()
-    df_vllm = df[df["version"] == VLLM].copy() if VLLM else df.iloc[0:0].copy()
+    df_curr = _overview_rows_for_versions(df, [CURRENT])
+    df_prev = _overview_rows_for_versions(df, [PREVIOUS])
+    df_parity = _overview_rows_for_versions(df, [parity_current or CURRENT])
+    df_vllm = _overview_rows_for_versions(df, [VLLM]) if VLLM else df.iloc[0:0].copy()
 
     def _combos(d):
         return set(
@@ -1174,6 +1218,12 @@ def _compute_overview_data(
             row[f"{mname}_similar"] = similar
         for mname, mc in p50_metrics_cfg.items():
             row[f"{mname}_pct"] = compare_two_datasets(cd, pd_, mc, conc_for_geomean)[0]
+        total_pct, total_better, _, _, total_similar = compare_two_datasets(
+            cd, pd_, total_tput_cfg, conc_for_geomean
+        )
+        row["Total Throughput_pct"] = total_pct
+        row["Total Throughput_better"] = total_better
+        row["Total Throughput_similar"] = total_similar
         combo_results.append(row)
 
     # --- Aggregate KPIs ---
@@ -1403,7 +1453,7 @@ def _compute_overview_data(
 
     # --- New in this release (current + additional + upstream vs previous) ---
     release_versions = [CURRENT] + additional + ([VLLM] if VLLM else [])
-    df_release = df[df["version"].isin(release_versions)]
+    df_release = _overview_rows_for_versions(df, release_versions)
     new_model_names = sorted(
         set(df_release["model"].unique()) - set(df_prev["model"].unique())
     )
@@ -2795,7 +2845,9 @@ def render_competitive_analysis_section(df):
 @st.fragment
 def render_overview_section(df):
     """Render the Overview page — executive summary of the latest release."""
-    available_versions = _available_overview_versions(df["version"].dropna().unique())
+    available_versions = _available_overview_versions(
+        _overview_source_version_series(df).dropna().unique()
+    )
     if len(available_versions) < 2:
         st.header("Overview")
         st.warning("Need at least two vLLM or RHAIIS versions to compare.")
@@ -2803,15 +2855,7 @@ def render_overview_section(df):
 
     version_1_key = "overview_baseline_version"
     version_2_key = "overview_compare_version"
-    default_pair = next(
-        (
-            pair
-            for pair in OVERVIEW_RELEASE_PAIRS
-            if pair["current"] in available_versions
-            and pair["previous"] in available_versions
-        ),
-        None,
-    )
+    default_pair = _default_overview_pair(available_versions)
     default_version_1, default_version_2 = (
         (default_pair["current"], default_pair["previous"])
         if default_pair
@@ -2833,7 +2877,11 @@ def render_overview_section(df):
         st.session_state[pair_key] = (
             custom_label
             if legacy_custom_pair
-            else (pair_labels[0] if pair_labels else custom_label)
+            else (
+                f"{default_pair['current']} vs {default_pair['previous']}"
+                if default_pair
+                else custom_label
+            )
         )
 
     header_col, _spacer, dropdown_col = st.columns([2, 4.8, 3.2])
@@ -2945,9 +2993,20 @@ def render_overview_section(df):
             st.query_params.update({"ov_pair": selected_comparison})
 
     overview_versions = [ov_current, ov_previous, ov_upstream, *ov_additional]
-    _render_methodology_note(
-        df.loc[df["version"].isin(overview_versions), "version"].unique()
-    )
+    missing_exact_versions = [
+        version
+        for version in (ov_current, ov_previous)
+        if not _overview_version_mask(df, [version]).any()
+    ]
+    if missing_exact_versions:
+        st.info(
+            "No data matches the exact selected version(s): "
+            f"{', '.join(missing_exact_versions)}. Overview excludes version variants."
+        )
+        return
+
+    overview_methodology_rows = _overview_rows_for_versions(df, overview_versions)
+    _render_methodology_note(overview_methodology_rows["version"].unique())
 
     st.markdown(
         f"Executive summary comparing **{ov_current}** against **{ov_previous}**."
@@ -2961,6 +3020,12 @@ def render_overview_section(df):
         additional=ov_additional,
         parity_current=ov_parity_current,
     )
+    if data["total_cmp"] == 0:
+        st.info(
+            "No matching benchmark configurations with comparable throughput were "
+            f"found for {ov_current} vs {ov_previous}."
+        )
+        return
 
     # ── Row 1: Top-level KPI cards ──────────────────────────────────
     c1, c2, c3 = st.columns(3)
@@ -3213,8 +3278,8 @@ Changes within ±{NEUTRAL_THRESHOLD_PCT:.0f} % are not counted as losses.<br><br
                 & (df["spec_decoding"] == r["spec_decoding"])
                 & (df["prefix_caching"] == r["prefix_caching"])
             )
-            df_v1 = df[mask_common & (df["version"] == ov_parity_current)]
-            df_v2 = df[mask_common & (df["version"] == ov_upstream)]
+            df_v1 = df[mask_common & _overview_version_mask(df, [ov_parity_current])]
+            df_v2 = df[mask_common & _overview_version_mask(df, [ov_upstream])]
 
             if df_v1.empty or df_v2.empty:
                 st.warning("No data available for this comparison.")
@@ -3774,6 +3839,7 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
 
     heatmap_cols = [
         ("Throughput", True, "Mean Output Throughput (tok/s)"),
+        ("Total Throughput", True, "Total Throughput (Geometric Mean)"),
         ("E2E Latency", False, "Median E2E Latency (s)"),
         ("TTFT P95", False, "P95 TTFT (ms)"),
         ("ITL P95", False, "P95 ITL (ms)"),
@@ -3835,8 +3901,8 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
             & (df["prefix_caching"] == pcache)
             & (df["turns"] == turns)
         )
-        df_v1 = df[mask_common & (df["version"] == ov_current)]
-        df_v2 = df[mask_common & (df["version"] == ov_previous)]
+        df_v1 = df[mask_common & _overview_version_mask(df, [ov_current])]
+        df_v2 = df[mask_common & _overview_version_mask(df, [ov_previous])]
 
         if df_v1.empty or df_v2.empty:
             st.warning("No data available for this comparison.")
@@ -7779,8 +7845,7 @@ def render_compare_versions_summary_section(df, use_expander=True):
                     "Choose which concurrency levels to include in geometric mean calculations. "
                     "Only concurrency levels common to both versions are shown. "
                     "Concurrency 1 is excluded by default when other common levels "
-                    "are available. "
-                    "Peak throughput always uses all available concurrency levels."
+                    "are available."
                 ),
             )
             if not selected_concurrencies:
@@ -7791,7 +7856,7 @@ def render_compare_versions_summary_section(df, use_expander=True):
                 f"ℹ️ Geometric mean metrics use concurrency levels: "
                 f"{', '.join(str(c) for c in sorted(selected_concurrencies))} "
                 "(C=1 excluded by default when other common levels are available). "
-                "Filtered data and peak throughput include all common concurrency levels."
+                "Filtered data includes all common concurrency levels."
             )
         else:
             selected_conc_set = set()
@@ -7871,15 +7936,6 @@ def render_compare_versions_summary_section(df, use_expander=True):
                 - Geometric mean: (2.0 x 0.5)^0.5 - 1 = 1.0 - 1 = 0% ✅ (correct: doubling then halving = no net change)
                 - Better for ratios/percentages because it respects multiplicative relationships
 
-                **Peak Change Calculation:**
-                - **For Throughput**: `((Version 1 Max - Version 2 Max) / Version 2 Max) x 100`
-                  - Compares maximum throughput values (best = highest performance)
-                  - Higher is better
-                - **For Latency (TTFT/ITL)**: `((Version 1 Latency @ Max Throughput - Version 2 Latency @ Max Throughput) / Version 2 Latency @ Max Throughput) x 100`
-                  - Compares latency values at the concurrency where max throughput occurs for each version
-                  - This shows latency characteristics at peak performance
-                  - Lower is better
-
                 **How to Interpret the Percentage Values:**
 
                 The percentage shows how much higher or lower V1's values are compared to V2:
@@ -7893,14 +7949,9 @@ def render_compare_versions_summary_section(df, use_expander=True):
 
                 *Example*: If TTFT shows +10%, it means V1's time-to-first-token is 10% higher (slower) than V2's.
 
-                **Status Classification:**
-                The status emoji is determined by consensus across all four metrics (Mean, Median, Geometric Mean, and Peak change):
-                - 🟢 **Better**: At least 3 out of 4 metrics move beyond their threshold
-                - 🟡 **Similar**: Mixed signals or all metrics stay within their threshold
-                - 🔴 **Worse**: At least 3 out of 4 metrics move beyond their threshold
-                - Thresholds: P50 metrics ±{P50_THRESHOLD_PCT:.0f}%; P95 metrics ±{P95_THRESHOLD_PCT:.0f}%
-
-                This consensus approach provides a more robust assessment by requiring multiple metrics to agree before declaring a clear winner or loser.
+                **Status Markers:**
+                Each summary cell is evaluated independently. Green means Version 1 is better, red means it is worse, and yellow means the change is within the metric's similarity threshold.
+                Thresholds: P50 metrics ±{P50_THRESHOLD_PCT:.0f}%; P95 metrics ±{P95_THRESHOLD_PCT:.0f}%.
 
                 **Note**: Each accelerator-TP combination is compared independently across all common concurrency levels.
                     """)
@@ -7913,12 +7964,6 @@ def render_compare_versions_summary_section(df, use_expander=True):
 
         # Define metrics to compare (AIC mode hides metrics unavailable in AIC data)
         metrics_config = {
-            "Peak Output Throughput": {
-                "column": "output_tok/sec",
-                "aggregation": "peak",
-                "higher_is_better": True,
-                "show_concurrency": True,
-            },
             "Output Throughput (Geometric Mean)": {
                 "column": "output_tok/sec",
                 "aggregation": "geom_mean",
@@ -8323,9 +8368,7 @@ def render_compare_versions_summary_section(df, use_expander=True):
             st.markdown(
                 "**📊 View detailed graphs** — click any metric to compare across concurrency levels:"
             )
-            # Exclude "Peak Output Throughput" (same underlying graph as
-            # Output Throughput since both use output_tok/sec vs concurrency)
-            btn_metrics = [m for m in metrics_config if m != "Peak Output Throughput"]
+            btn_metrics = list(metrics_config)
             btn_cols = st.columns(len(btn_metrics))
             for i, m_name in enumerate(btn_metrics):
                 with btn_cols[i]:
@@ -8357,10 +8400,6 @@ def render_compare_versions_summary_section(df, use_expander=True):
                 "Model": st.column_config.TextColumn(
                     "Model",
                     help="Model name with parallelism configuration (TP or DP). When versions use different parallelism, shown as V1 → V2.",
-                ),
-                "Peak Output Throughput": st.column_config.TextColumn(
-                    "Peak Output Throughput",
-                    help="Maximum output tokens/sec achieved. Shows peak concurrency for V1 vs V2 (e.g. peak@200 vs 100).",
                 ),
                 "Output Throughput (Geometric Mean)": st.column_config.TextColumn(
                     "Output Throughput (Geometric Mean)",
@@ -14983,9 +15022,16 @@ def main():
                         type=btn_type,
                     ):
                         if section_name == "🏠 Overview":
-                            first_pair = OVERVIEW_RELEASE_PAIRS[0]
+                            available_overview_versions = _available_overview_versions(
+                                _overview_source_version_series(df).dropna().unique()
+                            )
+                            first_pair = _default_overview_pair(
+                                available_overview_versions
+                            )
                             st.session_state["overview_release_pair"] = (
                                 f"{first_pair['current']} vs {first_pair['previous']}"
+                                if first_pair
+                                else "Custom"
                             )
                         st.session_state.active_section = section_name
                         st.rerun()
