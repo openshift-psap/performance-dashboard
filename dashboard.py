@@ -190,6 +190,7 @@ S3_LOGS_BUCKET = os.environ.get("S3_LOGS_BUCKET", "psap-model-furnace")
 S3_LOGS_PREFIX = os.environ.get("S3_LOGS_PREFIX", "logs/")
 MLFLOW_BASE_URL = os.environ.get("MLFLOW_BASE_URL", "")
 MLFLOW_WORKSPACE = os.environ.get("MLFLOW_WORKSPACE", "forge-rhaiis")
+DEFAULT_DASHBOARD_VIEW = os.environ.get("DEFAULT_DASHBOARD_VIEW", "RHAIIS Dashboard")
 
 
 # ── Overview version configuration (single source of truth) ──────
@@ -12421,7 +12422,9 @@ def render_sidebar_header():
             # Pre-populate the widget key so we never need the `index`
             # param (which can conflict with the key and eat the first click).
             if "dashboard_view_selector" not in st.session_state:
-                current_view = st.session_state.get("selected_view", "RHAIIS Dashboard")
+                current_view = st.session_state.get(
+                    "selected_view", DEFAULT_DASHBOARD_VIEW
+                )
                 st.session_state.dashboard_view_selector = (
                     current_view if current_view in view_options else view_options[0]
                 )
