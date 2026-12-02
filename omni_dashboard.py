@@ -576,6 +576,10 @@ def _selection_key(prefix: str, *groups) -> str:
 def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
     """RHAIIS-style filter band in the main content."""
     st.subheader("Filter Your Data")
+    st.caption(
+        "Empty selections mean all. Changing an upstream filter resets "
+        "downstream selections so the chart reflects the new scope."
+    )
 
     filter_col1, filter_col2, filter_col3, filter_col4, filter_col5 = st.columns(
         [1.5, 1.8, 1.3, 2.7, 1]
@@ -588,6 +592,7 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
             "omni_accelerator",
             "omni_accels",
         )
+    accelerator_sig = _selection_signature(accelerators)
     filtered = df
     if accelerators:
         filtered = filtered[filtered["accelerator"].isin(accelerators)]
@@ -604,6 +609,7 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
     task_options = [(task, _task_label(task)) for task in task_values]
     task_labels = [label for _, label in task_options]
     task_key = "omni_task"
+    _cascade_reset(task_key, "omni_tasks", accelerator_sig)
     _seed_filter_state(task_key, task_labels, "omni_tasks")
     current_tasks = st.session_state.get(task_key, [])
     valid_tasks = [label for label in current_tasks if label in task_labels]
@@ -618,6 +624,7 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
             help=TASK_HELP,
         )
         _persist_filter("omni_tasks", selected_task_labels, task_labels)
+        task_sig = _selection_signature(selected_task_labels)
         selected_tasks = [
             task for task, label in task_options if label in selected_task_labels
         ]
@@ -625,6 +632,11 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
             filtered = filtered[filtered["task_type"].isin(selected_tasks)]
 
         dataset_options = _values(filtered, "dataset_filter")
+        _cascade_reset(
+            "omni_dataset",
+            "omni_datasets",
+            (accelerator_sig, task_sig),
+        )
         datasets = _persistent_multiselect(
             "3️⃣ Select Dataset(s)",
             dataset_options,
@@ -633,8 +645,14 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
         )
         if datasets:
             filtered = filtered[filtered["dataset_filter"].isin(datasets)]
+    dataset_sig = _selection_signature(datasets)
 
     with filter_col3:
+        _cascade_reset(
+            "omni_version",
+            "omni_versions",
+            (accelerator_sig, task_sig, dataset_sig),
+        )
         versions = _persistent_multiselect(
             "4️⃣ Select Version(s)",
             _values(filtered, "runtime_version"),
@@ -643,8 +661,14 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
         )
         if versions:
             filtered = filtered[filtered["runtime_version"].isin(versions)]
+    version_sig = _selection_signature(versions)
 
     with filter_col4:
+        _cascade_reset(
+            "omni_load_generator",
+            "omni_loadgens",
+            (accelerator_sig, task_sig, dataset_sig, version_sig),
+        )
         generators = _persistent_multiselect(
             "5️⃣ Select Load Generator(s)",
             _values(filtered, "load_generator"),
@@ -653,7 +677,13 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
         )
         if generators:
             filtered = filtered[filtered["load_generator"].isin(generators)]
+        loadgen_sig = _selection_signature(generators)
         model_options = _values(filtered, "model")
+        _cascade_reset(
+            "omni_model",
+            "omni_models",
+            (accelerator_sig, task_sig, dataset_sig, version_sig, loadgen_sig),
+        )
         models = _select_all_models_multiselect(
             "6️⃣ Select Model(s)",
             model_options,
@@ -662,8 +692,21 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
         )
         if models:
             filtered = filtered[filtered["model"].isin(models)]
+    model_sig = _selection_signature(models)
 
     with filter_col5:
+        _cascade_reset(
+            "omni_tp",
+            "omni_tp_sizes",
+            (
+                accelerator_sig,
+                task_sig,
+                dataset_sig,
+                version_sig,
+                loadgen_sig,
+                model_sig,
+            ),
+        )
         tps = _persistent_multiselect(
             "7️⃣ Select TP Size(s)",
             _values(filtered, "tp"),
@@ -673,6 +716,10 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
         if tps:
             filtered = filtered[filtered["tp"].isin(tps)]
 
+    if filtered.empty:
+        st.warning(
+            "No rows match the current filters. Broaden a selection or clear a filter."
+        )
     return filtered
 
 
@@ -700,6 +747,31 @@ def _seed_filter_state(key: str, options: list, param_key: str) -> None:
         st.session_state[key] = valid or options
     else:
         st.session_state[key] = options
+
+
+def _selection_signature(values: list) -> tuple:
+    return tuple(sorted(str(value) for value in values))
+
+
+def _cascade_reset(key: str, param_key: str, upstream_signature: tuple) -> None:
+    """Reset a child filter when an upstream selection changes.
+
+    Empty selections still mean "all", so clearing a parent broadens the data.
+    Resetting the children makes that broadening visible instead of leaving a
+    stale child selection in place.
+    """
+    state_key = f"{key}__cascade"
+    previous = st.session_state.get(state_key)
+    if previous is None:
+        st.session_state[state_key] = upstream_signature
+        return
+    if previous == upstream_signature:
+        return
+    st.session_state[state_key] = upstream_signature
+    st.session_state.pop(key, None)
+    st.session_state.pop(f"{key}_select_all", None)
+    if param_key in st.query_params:
+        del st.query_params[param_key]
 
 
 def _persist_filter(param_key: str, values: list, options: list) -> None:
