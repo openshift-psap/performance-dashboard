@@ -12624,7 +12624,7 @@ if CPU_AVAILABLE and selected_view == "vLLM CPU Dashboard":
 
 # If Omni view is selected, render Omni dashboard and exit
 if OMNI_AVAILABLE and selected_view == "Omni Dashboard":
-    render_omni_dashboard("datasets/omni/consolidated_dashboard_omni_sample.csv")
+    render_omni_dashboard("datasets/omni/consolidated_dashboard_omni.csv")
     st.stop()  # Stop execution here, don't load RHAIIS data
 
 # Otherwise, continue with RHAIIS dashboard

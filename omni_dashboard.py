@@ -40,6 +40,9 @@ AWS_ACCESS_KEY_ID = os.environ.get("AWS_ACCESS_KEY_ID")
 AWS_SECRET_ACCESS_KEY = os.environ.get("AWS_SECRET_ACCESS_KEY")
 
 MLFLOW_TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "")
+MLFLOW_BASE_URL = os.environ.get("MLFLOW_BASE_URL", MLFLOW_TRACKING_URI)
+MLFLOW_WORKSPACE = os.environ.get("MLFLOW_WORKSPACE", "")
+OMNI_MLFLOW_EXPERIMENT_ID = os.environ.get("OMNI_MLFLOW_EXPERIMENT_ID", "392")
 MLFLOW_LOG_ARTIFACT_PREFIX = os.environ.get("MLFLOW_LOG_ARTIFACT_PREFIX", "logs")
 OMNI_LOG_DIR = os.environ.get("OMNI_LOG_DIR", "datasets/omni/logs")
 S3_LOGS_BUCKET = os.environ.get("S3_LOGS_BUCKET", "")
@@ -104,6 +107,52 @@ PLOT_CUSTOM_DATA = [
     "concurrency_label",
 ]
 
+# Default Filtered Data view. The full row stays available via the CSV download
+# and the "Show all columns" toggle.
+OMNI_DISPLAY_COLUMNS = [
+    "model",
+    "runtime_version",
+    "mlflow_link",
+    "profile",
+    "task_type",
+    "dataset",
+    "concurrency",
+    "audio_ttfp_ms_p95",
+    "audio_rtf_p95",
+    "audio_underrun_s_p95",
+    "audio_throughput_x",
+    "e2el_ms_p95",
+    "duration_s",
+    "successful_requests",
+    "errored_requests",
+    "status",
+]
+
+
+def _display_frame(frame: pd.DataFrame) -> pd.DataFrame:
+    columns = [column for column in OMNI_DISPLAY_COLUMNS if column in frame.columns]
+    return frame[columns] if columns else frame
+
+
+def _mlflow_link(row: pd.Series):
+    run_id = str(row.get("mlflow_run_id") or "").strip()
+    if not run_id or run_id.lower() in ("nan", "none") or not MLFLOW_BASE_URL:
+        return None
+    return (
+        f"{MLFLOW_BASE_URL}/#/experiments/{OMNI_MLFLOW_EXPERIMENT_ID}"
+        f"/runs/{run_id}/artifacts?workspace={MLFLOW_WORKSPACE}"
+    )
+
+
+def _link_column_config(frame: pd.DataFrame):
+    if "mlflow_link" not in frame.columns:
+        return None
+    return {
+        "mlflow_link": st.column_config.LinkColumn(
+            "MLflow", help="Open this run in MLflow", display_text="View Run 🧪"
+        )
+    }
+
 OMNI_METRICS = {
     "Request throughput (req/s)": "request_throughput_rps",
     "Audio throughput (audio-s/s)": "audio_throughput_x",
@@ -128,6 +177,14 @@ OMNI_X_AXES = {
     "Concurrency": "concurrency",
     "Model": "model",
 }
+
+
+def _available_metrics(frame: pd.DataFrame) -> dict:
+    return {
+        label: column
+        for label, column in OMNI_METRICS.items()
+        if column in frame.columns and frame[column].notna().any()
+    }
 
 COMPARE_STATISTICS = ["Mean", "Median", "P95", "P99"]
 
@@ -256,30 +313,10 @@ COMPARE_KEYS = [
 ]
 COMPARE_FLAT_THRESHOLD_PCT = 1.0
 
-# Same navigation groups/labels as the RHAIIS shell. Pages that are not yet
-# implemented for Omni render a clear placeholder rather than disappearing.
 OMNI_NAV_GROUPS = [
-    ("Dashboard", ["🏠 Overview", "🔍 Competitive Analysis"]),
+    ("Dashboard", ["🏠 Overview"]),
     ("Performance Analysis", ["📊 Performance Plots", "⚖️ Compare Versions"]),
-    (
-        "Insights",
-        [
-            "📈 Performance Trends",
-            "💰 Cost Analysis",
-            "🏆 Model Performance Comparison",
-            "🌱 Energy Computation",
-        ],
-    ),
-    (
-        "Tools",
-        [
-            "💡 IntelliConfig",
-            "🔄 Pareto Tradeoff Analysis",
-            "⚙️ Runtime Server Configs",
-            "📋 View Logs",
-            "📄 Filtered Data",
-        ],
-    ),
+    ("Tools", ["📋 View Logs", "📄 Filtered Data"]),
 ]
 
 
@@ -351,6 +388,7 @@ def _normalise(df: pd.DataFrame) -> pd.DataFrame:
         df["model"].astype(str) + " | " + df["runtime_version"].astype(str)
         + " | " + df["load_generator"].astype(str)
     )
+    df["mlflow_link"] = df.apply(_mlflow_link, axis=1)
     return df
 
 
@@ -851,12 +889,16 @@ def _performance_plots(df: pd.DataFrame):
         x_label = st.selectbox(
             "Select X-Axis", list(OMNI_X_AXES), key="omni_perf_x_axis"
         )
+    metrics = _available_metrics(df)
+    if not metrics:
+        st.warning("No metrics with data are available for the current filters.")
+        return
     with col2:
         y_label = st.selectbox(
-            "Select Y-Axis", list(OMNI_METRICS), key="omni_perf_y_axis"
+            "Select Y-Axis", list(metrics), key="omni_perf_y_axis"
         )
     x_axis = OMNI_X_AXES[x_label]
-    y_axis = OMNI_METRICS[y_label]
+    y_axis = metrics[y_label]
 
     sub = df.dropna(subset=[x_axis, y_axis]).copy()
     if x_axis == "concurrency":
@@ -959,10 +1001,12 @@ def _performance_plots(df: pd.DataFrame):
     st.subheader("📄 Filtered Data for Plot Lines")
     st.caption("The table shows the source rows for the selected plot lines.")
     if selected_lines:
+        selected_view = _display_frame(sub[sub["series"].isin(selected_lines)])
         st.dataframe(
-            sub[sub["series"].isin(selected_lines)],
+            selected_view,
             use_container_width=True,
             hide_index=True,
+            column_config=_link_column_config(selected_view),
         )
         if st.button(
             "Clear comparison", key="omni_perf_clear", on_click=_clear_comparison
@@ -1678,18 +1722,20 @@ def _compare_versions(df: pd.DataFrame):
 
 def _filtered_data(df: pd.DataFrame):
     st.subheader("📄 Filtered Data")
-    st.dataframe(df, use_container_width=True, hide_index=True)
+    show_all = st.toggle("Show all columns", value=False, key="omni_filtered_show_all")
+    view = df if show_all else _display_frame(df)
+    st.dataframe(
+        view,
+        use_container_width=True,
+        hide_index=True,
+        column_config=_link_column_config(view),
+    )
     st.download_button(
         "Download filtered CSV",
         data=df.to_csv(index=False).encode("utf-8"),
         file_name="consolidated_dashboard_omni_filtered.csv",
         mime="text/csv",
     )
-
-
-def _placeholder(section: str):
-    st.subheader(section)
-    st.info("This section is not implemented for Omni yet.")
 
 
 def _render_section(section: str, df: pd.DataFrame):
@@ -1715,15 +1761,13 @@ def _render_section(section: str, df: pd.DataFrame):
             st.warning("No rows match the current filters.")
             return
         _view_logs(filtered)
-    else:
-        _placeholder(section)
 
 
 def render_omni_dashboard(csv_path: str = "datasets/omni/consolidated_dashboard_omni_sample.csv"):
     csv_path = os.environ.get("OMNI_CSV_PATH", csv_path)
     st.header("vLLM-Omni Performance")
     st.caption(
-        "Speech-in, speech-out, and text benchmarks. Overview is the default page; "
+        "Speech-out (TTS) benchmarks. Overview is the default page; "
         "Performance Plots uses the RHAIIS filter and chart layout."
     )
     section = _render_sidebar_nav()
