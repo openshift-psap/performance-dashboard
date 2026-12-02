@@ -2,7 +2,7 @@
 """Build the staged Omni TTS dashboard CSV (Qwen3-TTS only).
 
 Reads benchmark artifacts from the read-only recipe checkout and writes the
-76-column schema documented in docs/omni-tts-column-sources.md.
+77-column schema documented in docs/omni-tts-column-sources.md.
 
 Groups:
   1. 3.5 legacy  -- results/3.5/benchmark_results.csv + raw JSON per json_file
@@ -55,6 +55,7 @@ QWEN_TTS_PREFIX = "Qwen/Qwen3-TTS-"
 
 DEFAULT_LOAD_GENERATOR = "vllm-omni-bench-serve"
 DEFAULT_AUDIO_SAMPLE_RATE = "24000"
+DEFAULT_GPU_MEM = '{"0":0.3,"1":0.3}'
 
 # Raw bench JSON field -> dashboard column.
 D_METRICS = {
@@ -346,6 +347,20 @@ def response_format_from_extra_body(extra_body):
     return as_text(extra_body.get("response_format"))
 
 
+def compose_runtime_args(gpu_mem, max_seqs, max_batched):
+    """Render the resolved deployment args for the dashboard hover."""
+    parts = []
+    for label, value in (
+        ("gpu-mem", gpu_mem),
+        ("max-seqs", max_seqs),
+        ("max-batched-tokens", max_batched),
+    ):
+        text = as_text(value).strip()
+        if text:
+            parts.append(f"{label}={text}")
+    return "; ".join(parts)
+
+
 def find_log(json_path, extra_log_dir=""):
     """Cell log: same directory as the JSON, then a metadata bench_log_dir."""
     stem = os.path.splitext(os.path.basename(json_path))[0]
@@ -572,6 +587,7 @@ def build_35(recipe_root, header):
         row["response_format"] = "wav"
         row["tokenizer_override"] = tokenizer_override(model, data.get("tokenizer_id"))
         row["status"] = "valid"
+        row["runtime_args"] = as_text(source_row.get("runtime_args"))
 
         dataset = dataset_for_task(task_type)
         row["dataset"] = dataset
@@ -694,6 +710,11 @@ def build_36(recipe_root, header):
         row["response_format"] = response_format
         row["tokenizer_override"] = tokenizer_override(model, data.get("tokenizer_id"))
         row["status"] = "valid"
+        row["runtime_args"] = compose_runtime_args(
+            pick(defaults.get("gpu_memory_utilization"), DEFAULT_GPU_MEM),
+            defaults.get("max_num_seqs"),
+            defaults.get("max_num_batched_tokens"),
+        )
 
         dataset = as_text(pick(defaults.get("dataset"), dataset_for_task(task_type)))
         row["dataset"] = dataset
@@ -835,6 +856,17 @@ def build_athena(recipe_root, header, mlflow_index=None):
         row["tokenizer_override"] = tokenizer_override(
             model_id, data.get("tokenizer_id")
         )
+        row["runtime_args"] = compose_runtime_args(
+            pick(
+                model_config.get("gpu_memory_utilization"),
+                DEFAULT_GPU_MEM if runtime_version == "vllm-omni-3.6.0-ga" else "",
+            ),
+            pick(cell_meta.get("max_num_seqs"), model_config.get("max_num_seqs")),
+            pick(
+                cell_meta.get("max_num_batched_tokens"),
+                model_config.get("max_num_batched_tokens"),
+            ),
+        )
         # Every included Athena point has completed == num_prompts and failed == 0.
         row["status"] = "valid"
 
@@ -943,9 +975,9 @@ def read_header(template_path):
 def main(argv):
     recipe_root, output_path, template_path, mlflow_runs_json = parse_args(argv)
     header = read_header(template_path)
-    if len(header) != 76:
+    if len(header) != 77:
         raise SystemExit(
-            f"Template must have 76 columns, found {len(header)}: {template_path}"
+            f"Template must have 77 columns, found {len(header)}: {template_path}"
         )
 
     mlflow_index = load_mlflow_index(mlflow_runs_json)

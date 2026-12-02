@@ -10,7 +10,10 @@ Output files:
 | File | Purpose |
 |---|---|
 | `datasets/omni/consolidated_dashboard_omni.csv` | Populated local data (do not commit; contains deployment IDs) |
-| `datasets/omni/consolidated_dashboard_omni_tts_template.csv` | Header-only 76-column template for this staged schema |
+| `datasets/omni/consolidated_dashboard_omni_tts_template.csv` | Header-only 77-column template for this staged schema |
+
+The combined staged CSV is **77 columns = 49 run/core columns + 28
+audio-output columns**.
 
 The legacy `datasets/omni/consolidated_dashboard_omni_template.csv` remains the
 165-column schema for the older converter and fixtures.
@@ -58,7 +61,7 @@ Precedence: `d` → `cm` → `rm` → `v` → `r` → `meta` → derived/default
 | `mlflow_run_id` | `meta` / MLflow cache | 3.6 base: by-concurrency mapping in `meta`. Athena: GA default/B8 from the local consolidated metadata; the other four profiles are filled from the optional `--mlflow-runs-json` cache, matched by run name or `(deployment_uuid, concurrency)`. 3.5: blank (legacy runs were not logged to the Omni experiment). |
 | `source_file` | derived | Path to `d` relative to the recipe checkout. |
 
-### Model / runtime (6)
+### Model / runtime (7)
 
 | Column | Source | Rule |
 |---|---|---|
@@ -68,6 +71,7 @@ Precedence: `d` → `cm` → `rm` → `v` → `r` → `meta` → derived/default
 | `accelerator` | `r.accelerator` / `meta.accelerator` / `cm.gpu_model` | GPU family, e.g. `H200`. |
 | `gpu_count` | `meta.gpu_count` / `cm.gpu_count` | 1 for all current rows. |
 | `tp` | `r.tp` / `meta.tp` | 1 for all current Qwen3-TTS rows. |
+| `runtime_args` | `r.runtime_args` / `meta` / `cm` / `rm` | Resolved deployment args for the hover: `gpu-mem=...; max-seqs=...; max-batched-tokens=...`. 3.5: source `runtime_args` (usually blank). 3.6 base: metadata `gpu_memory_utilization` (inferred `{"0":0.3,"1":0.3}` when absent), `max_num_seqs`, `max_num_batched_tokens`. Athena: `cell_meta`/`run_meta` values. Do not include the deploy YAML path. |
 
 ### Task / protocol (13)
 
@@ -97,7 +101,7 @@ Precedence: `d` → `cm` → `rm` → `v` → `r` → `meta` → derived/default
 | `request_rate` | `d.request_rate` / `r.request_rate` | `inf` for all current rows. |
 | `concurrency` | `d.max_concurrency` / `r.concurrency` | Configured `--max-concurrency`. |
 | `measured_concurrency` | `d.max_concurrent_requests` | Observed maximum; blank if absent. |
-| `short_window` | derived | `true` when `duration_s < 30`; `false` otherwise. The 30 s minimum is the matrix protocol's steady-state gate. The 3.5 legacy runs used only 100 prompts, so many high-concurrency legacy points fall below it; that is a workload-size artifact, not a failed run. |
+| `short_window` | derived | `true` when `duration_s < 30`; `false` otherwise. The 30 s minimum is the matrix protocol's steady-state gate. The 3.5 legacy runs used only 100 prompts, so many high-concurrency legacy points fall below it; that is a workload-size artifact, not a failed run. Current counts: 53 flagged = 41 legacy 3.5 + 12 3.6. |
 
 ### Outcome (8)
 
@@ -162,6 +166,24 @@ Precedence: `d` → `cm` → `rm` → `v` → `r` → `meta` → derived/default
 | `audio_codec` | derived | `pcm_s16le` for `wav`/`pcm`; blank for unknown. |
 | `audio_underrun_threshold_s` | derived | `0.1` (bench default; env `VLLM_OMNI_BENCH_AUDIO_CONTINUITY_THRESHOLD_S`). |
 
+## Config naming
+
+`profile=b8` is the upstream Qwen3-TTS high-concurrency deploy profile
+(`qwen3_tts_high_concurrency_mrv2_single_gpu.yaml`), where the Code2Wav decoder
+batch size is 8. It also sets stage-0 `max_num_seqs=128` and stage-1
+`max_num_seqs=32`. It is not a vLLM `--max-num-seqs=8` flag. The dashboard
+shows the resolved `runtime_args` (`gpu-mem`, `max-seqs`,
+`max-batched-tokens`), not the profile label.
+
+## Provenance phases
+
+`experiment_phase` is provenance only and is not displayed in the dashboard:
+
+- `ci` — single c1 smoke run (10 measured prompts); excluded from Performance Plots.
+- `saturation` — c1–c128 ladder for the 3.6 base rows.
+- `matrix` — six-profile Athena matrix.
+- `legacy` — 3.5 data.
+
 ## Dashboard MLflow link
 
 The dashboard turns `mlflow_run_id` into the same kind of hyperlink RHAIIS uses:
@@ -181,7 +203,7 @@ build depend on network access.
 
 ## Validation checks
 
-1. Header is exactly 76 columns in the order above.
+1. Header is exactly 77 columns in the order above.
 2. Row count is 117: 60 (3.5) + 9 (3.6 base) + 48 (Athena Qwen3-TTS).
 3. `run_key` is non-empty and unique.
 4. Required dashboard columns are non-empty: `model`, `task_type`, `benchmark_tool`,
@@ -190,3 +212,6 @@ build depend on network access.
 5. `successful_requests + errored_requests == num_prompts` for every row.
 6. Audio metric columns are non-empty for every row; stage columns may be blank.
 7. No Voxtral or OmniVoice model appears.
+8. All 57 3.6 rows have `mlflow_run_id`; all 60 3.5 rows leave it blank.
+9. `runtime_args` is populated for all 57 3.6 rows and blank for all 60 3.5
+   rows; no `deploy-config=` text appears.

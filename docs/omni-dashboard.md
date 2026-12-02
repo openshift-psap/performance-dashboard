@@ -90,6 +90,15 @@ Four changes take the working table from 165 to roughly 46 + metric files:
 3. **GPU metrics stay in Grafana.** Drop `gpu_util_*`, `gpu_mem_used_mean_mb`, `gpu_power_mean_w`, `gpu_temp_max_c` from the CSV.
 4. **Config columns become one `runtime_args` column**, the way RHAIIS displays launch args. Drop `gpu_memory_utilization`, `max_num_seqs`, `max_num_batched_tokens`, and `resolved_config_json` as separate columns.
 
+**Current staged rollout:** one 77-column CSV = 49 run/core columns (identity 7,
+model/runtime 7, task/protocol 13, workload 7, outcome 8, stage 6, notes 1) +
+28 audio-output columns. `runtime_args` carries `gpu-mem`, `max-seqs`, and
+`max-batched-tokens`. Performance Plots no longer show the profile or
+experiment-phase labels; hover shows the resolved runtime args, and legend
+labels end at `dataset | TP`.
+
+The 46-column split below remains the future target.
+
 Proposed file set:
 
 | File | Columns | Purpose |

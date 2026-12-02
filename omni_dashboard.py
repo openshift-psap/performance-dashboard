@@ -109,31 +109,30 @@ def _task_label(value: str) -> str:
 
 
 def _omni_legend_label(row: pd.Series) -> str:
-    label = " | ".join(
+    tp = row.get("TP")
+    if pd.notna(tp):
+        tp_text = f"TP={int(tp) if float(tp).is_integer() else tp}"
+    else:
+        tp_text = "TP=N/A"
+    return " | ".join(
         [
             str(row.get("model_short") or row.get("model") or "?"),
             str(row.get("runtime_version") or "?"),
-            str(row.get("profile") or "?"),
-            str(row.get("experiment_phase") or "?"),
             _task_label(row.get("task_type")),
             str(row.get("dataset") or "?"),
+            tp_text,
         ]
     )
-    uuid = str(row.get("uuid") or "").strip()
-    if uuid and row.get("line_style") in ("dot", "dashdot"):
-        label += " | run " + uuid[:8]
-    return label
 
 PLOT_CUSTOM_DATA = [
     "accelerator",
     "model_short",
     "runtime_version",
-    "profile",
-    "task_type",
+    "task_label",
     "dataset",
     "concurrency",
-    "deployment_uuid",
-    "experiment_phase",
+    "deployment_uuid_hover",
+    "runtime_args_hover",
 ]
 
 # Default Filtered Data view. The full row stays available via the CSV download
@@ -407,6 +406,18 @@ def _normalise(df: pd.DataFrame) -> pd.DataFrame:
             df[col] = "unknown"
         df[col] = df[col].fillna("unknown")
 
+    for column, default in (
+        ("profile", "default"),
+        ("experiment_phase", ""),
+        ("runtime_args", ""),
+        ("response_format", ""),
+        ("image_tag", ""),
+        ("tokenizer_override", "false"),
+    ):
+        if column not in df.columns:
+            df[column] = default
+        df[column] = df[column].fillna(default)
+
     if "dataset" not in df.columns:
         df["dataset"] = np.nan
     df["dataset_filter"] = (
@@ -462,38 +473,51 @@ def _values(frame: pd.DataFrame, column: str) -> list:
     )
 
 
-def _multiselect(label: str, options: list, key: str) -> list:
+def _multiselect(
+    label: str, options: list, key: str, param_key: Optional[str] = None
+) -> list:
     if not options:
         return []
+    if param_key:
+        return _persistent_multiselect(label, options, key, param_key)
     return st.multiselect(label, options, default=options, key=key)
 
 
-def _persistent_multiselect(label: str, options: list, key: str) -> list:
+def _persistent_multiselect(
+    label: str, options: list, key: str, param_key: Optional[str] = None
+) -> list:
     if not options:
         return []
-    if key not in st.session_state:
+    if param_key:
+        _seed_filter_state(key, options, param_key)
+    elif key not in st.session_state:
         st.session_state[key] = options
-    else:
-        current = st.session_state.get(key, [])
-        valid = [value for value in current if value in options]
-        if current and not valid:
-            valid = options
-        st.session_state[key] = valid
-    return st.multiselect(label, options, key=key)
+    current = st.session_state.get(key, [])
+    valid = [value for value in current if value in options]
+    if current and not valid:
+        valid = options
+    st.session_state[key] = valid
+    selected = st.multiselect(label, options, key=key)
+    if param_key:
+        _persist_filter(param_key, selected, options)
+    return selected
 
 
-def _select_all_models_multiselect(label: str, options: list, key: str) -> list:
+def _select_all_models_multiselect(
+    label: str, options: list, key: str, param_key: Optional[str] = None
+) -> list:
     if not options:
         return []
     select_all_key = f"{key}_select_all"
-    if key not in st.session_state:
+    if param_key:
+        _seed_filter_state(key, options, param_key)
+    elif key not in st.session_state:
         st.session_state[key] = options
-    else:
-        current = st.session_state.get(key, [])
-        valid = [model for model in current if model in options]
-        if current and not valid:
-            valid = options
-        st.session_state[key] = valid
+    current = st.session_state.get(key, [])
+    valid = [model for model in current if model in options]
+    if current and not valid:
+        valid = options
+    st.session_state[key] = valid
     if select_all_key not in st.session_state:
         st.session_state[select_all_key] = (
             set(st.session_state[key]) == set(options)
@@ -516,6 +540,8 @@ def _select_all_models_multiselect(label: str, options: list, key: str) -> list:
         key=key,
         on_change=_sync_select_all,
     )
+    if param_key:
+        _persist_filter(param_key, selected, options)
     st.checkbox(
         "Select All Models",
         key=select_all_key,
@@ -538,8 +564,11 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
     )
 
     with filter_col1:
-        accelerators = _multiselect(
-            "1️⃣ Select Accelerator(s)", _values(df, "accelerator"), "omni_accelerator"
+        accelerators = _persistent_multiselect(
+            "1️⃣ Select Accelerator(s)",
+            _values(df, "accelerator"),
+            "omni_accelerator",
+            "omni_accels",
         )
     filtered = df
     if accelerators:
@@ -557,14 +586,12 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
     task_options = [(task, _task_label(task)) for task in task_values]
     task_labels = [label for _, label in task_options]
     task_key = "omni_task"
-    if task_key not in st.session_state:
-        st.session_state[task_key] = task_labels
-    else:
-        current_tasks = st.session_state.get(task_key, [])
-        valid_tasks = [label for label in current_tasks if label in task_labels]
-        if current_tasks and not valid_tasks:
-            valid_tasks = task_labels
-        st.session_state[task_key] = valid_tasks
+    _seed_filter_state(task_key, task_labels, "omni_tasks")
+    current_tasks = st.session_state.get(task_key, [])
+    valid_tasks = [label for label in current_tasks if label in task_labels]
+    if current_tasks and not valid_tasks:
+        valid_tasks = task_labels
+    st.session_state[task_key] = valid_tasks
     with filter_col2:
         selected_task_labels = st.multiselect(
             "2️⃣ Select Task(s)",
@@ -572,6 +599,7 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
             key=task_key,
             help=TASK_HELP,
         )
+        _persist_filter("omni_tasks", selected_task_labels, task_labels)
         selected_tasks = [
             task for task, label in task_options if label in selected_task_labels
         ]
@@ -583,6 +611,7 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
             "3️⃣ Select Dataset(s)",
             dataset_options,
             "omni_dataset",
+            "omni_datasets",
         )
         if datasets:
             filtered = filtered[filtered["dataset_filter"].isin(datasets)]
@@ -592,6 +621,7 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
             "4️⃣ Select Version(s)",
             _values(filtered, "runtime_version"),
             "omni_version",
+            "omni_versions",
         )
         if versions:
             filtered = filtered[filtered["runtime_version"].isin(versions)]
@@ -601,6 +631,7 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
             "5️⃣ Select Load Generator(s)",
             _values(filtered, "load_generator"),
             "omni_load_generator",
+            "omni_loadgens",
         )
         if generators:
             filtered = filtered[filtered["load_generator"].isin(generators)]
@@ -609,6 +640,7 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
             "6️⃣ Select Model(s)",
             model_options,
             "omni_model",
+            "omni_models",
         )
         if models:
             filtered = filtered[filtered["model"].isin(models)]
@@ -618,6 +650,7 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
             "7️⃣ Select TP Size(s)",
             _values(filtered, "tp"),
             "omni_tp",
+            "omni_tp_sizes",
         )
         if tps:
             filtered = filtered[filtered["tp"].isin(tps)]
@@ -630,6 +663,37 @@ def _query_first(key: str) -> Optional[str]:
     if isinstance(value, list):
         return value[0] if value else None
     return value
+
+
+def _url_filter_values(param_key: str) -> Optional[list]:
+    raw = _query_first(param_key)
+    if not raw:
+        return None
+    return [value for value in str(raw).split(",") if value]
+
+
+def _seed_filter_state(key: str, options: list, param_key: str) -> None:
+    """Restore a widget selection from the URL on first render/refresh."""
+    if key in st.session_state:
+        return
+    url_values = _url_filter_values(param_key)
+    if url_values:
+        valid = [value for value in url_values if value in options]
+        st.session_state[key] = valid or options
+    else:
+        st.session_state[key] = options
+
+
+def _persist_filter(param_key: str, values: list, options: list) -> None:
+    """Mirror a selection into the URL; omit the param when everything is selected."""
+    selected = [str(value) for value in values]
+    option_values = [str(value) for value in options]
+    if not selected or set(selected) == set(option_values):
+        if param_key in st.query_params:
+            del st.query_params[param_key]
+        return
+    if _url_filter_values(param_key) != selected:
+        st.query_params[param_key] = ",".join(selected)
 
 
 def _render_sidebar_nav() -> str:
@@ -941,6 +1005,9 @@ def _performance_plots(df: pd.DataFrame):
     y_axis = metrics[y_label]
 
     sub = df.dropna(subset=[x_axis, y_axis]).copy()
+    if "experiment_phase" in sub.columns:
+        # CI smoke runs are one-off c1 validation points, not comparison data.
+        sub = sub[sub["experiment_phase"] != "ci"].copy()
     if x_axis == "concurrency":
         sub["concurrency"] = pd.to_numeric(sub["concurrency"], errors="coerce")
         sub = sub.dropna(subset=["concurrency"])
@@ -993,15 +1060,11 @@ def _performance_plots(df: pd.DataFrame):
         + " | "
         + sub["dataset"].fillna("?").astype(str)
     )
-    sub["runtime_args"] = (
-        "profile="
-        + sub["profile"].fillna("").astype(str)
-        + ";response_format="
-        + sub["response_format"].fillna("").astype(str)
-        + ";image="
-        + sub["image_tag"].fillna("").astype(str)
-        + ";tokenizer_override="
-        + sub["tokenizer_override"].fillna("").astype(str)
+    sub["runtime_args"] = sub["runtime_args"].fillna("").astype(str)
+    sub["task_label"] = sub["task_type"].map(_task_label)
+    sub["deployment_uuid_hover"] = sub["deployment_uuid"].fillna("").astype(str)
+    sub["runtime_args_hover"] = sub["runtime_args"].str.replace(
+        "; ", "<br>", regex=False
     )
     sub = add_trace_metadata(
         sub,
@@ -1026,7 +1089,6 @@ def _performance_plots(df: pd.DataFrame):
     )
     repeated = sub["line_style"].isin(["dot", "dashdot"]) & sub["uuid"].ne("")
     sub.loc[repeated, "line_opacity"] = 1.0
-    sub.loc[repeated & sub["experiment_phase"].eq("ci"), "line_opacity"] = 0.45
     sub["legend_label"] = sub.apply(_omni_legend_label, axis=1)
 
     default_color_map = deterministic_color_map(sub["run_identifier"])
@@ -1039,11 +1101,7 @@ def _performance_plots(df: pd.DataFrame):
         for key, value in st.session_state.get("omni_perf_custom_shapes", {}).items()
         if value in MARKER_SYMBOLS
     }
-    customizable_series = sorted(
-        sub.loc[
-            sub["line_style"].isin(["dot", "dashdot"]), "run_identifier"
-        ].unique()
-    )
+    customizable_series = sorted(sub["run_identifier"].unique())
 
     fig = px.line(
         sub.sort_values([x_axis, "trace_label"]),
@@ -1078,23 +1136,37 @@ def _performance_plots(df: pd.DataFrame):
         trace.marker.line = {"width": 1, "color": "white"}
         trace.opacity = float(first["line_opacity"])
         trace.legendgroup = first["run_identifier"]
+        concurrency_line = (
+            "" if x_axis == "concurrency" else "Concurrency: %{customdata[5]}<br>"
+        )
+        uuid_line = (
+            "UUID: %{customdata[6]}<br>"
+            if first.get("deployment_uuid_hover")
+            else ""
+        )
+        runtime_line = (
+            "Runtime args:<br>%{customdata[7]}<br>"
+            if first.get("runtime_args")
+            else ""
+        )
         trace.hovertemplate = (
             f"{x_label}: %{{x}}<br>"
             f"{y_label}: %{{y}}<br>"
             "Accelerator: %{customdata[0]}<br>"
             "Model: %{customdata[1]}<br>"
             "Version: %{customdata[2]}<br>"
-            "Profile: %{customdata[3]}<br>"
-            "Task: %{customdata[4]}<br>"
-            "Dataset: %{customdata[5]}<br>"
-            "Concurrency: %{customdata[6]}<br>"
-            "Phase: %{customdata[8]}<br>"
-            "UUID: %{customdata[7]}<extra></extra>"
+            "Task: %{customdata[3]}<br>"
+            "Dataset: %{customdata[4]}<br>"
+            + concurrency_line
+            + uuid_line
+            + runtime_line
+            + "<extra></extra>"
         )
     fig.update_layout(
         hovermode="closest",
+        hoverdistance=60,
         legend_title_text=(
-            "Run Details (Accelerator | Model | Version | Profile | Task | Dataset | TP)"
+            "Run Details (Accelerator | Model | Version | Task | Dataset | TP)"
         ),
         legend={"font": {"size": 12}, "itemwidth": 42},
         height=560,
@@ -1111,9 +1183,8 @@ def _performance_plots(df: pd.DataFrame):
     if customizable_series:
         with st.expander("🎨 Customize", expanded=False):
             st.caption(
-                "Repeated deployments use dotted (or dash-dot for a non-default "
-                "profile) lines. Choose a shared color and marker shape for a "
-                "repeated configuration."
+                "Choose a color and marker shape for a configuration. Repeated "
+                "deployments keep dotted (or dash-dot) lines."
             )
             series_labels = {
                 key: sub.loc[sub["run_identifier"] == key, "legend_label"]
@@ -1122,7 +1193,7 @@ def _performance_plots(df: pd.DataFrame):
                 for key in customizable_series
             }
             selected_series = st.selectbox(
-                "Repeated configuration",
+                "Configuration",
                 customizable_series,
                 format_func=lambda key: series_labels[key],
                 key="omni_perf_customize_series",
@@ -1207,8 +1278,8 @@ def _performance_plots(df: pd.DataFrame):
     )
     st.caption(
         "Click points, or box/lasso-select an area, to add lines to the comparison. "
-        "Dashed = non-default profile; dotted/dash-dot = repeated deployment; "
-        "faded dots = smoke/CI repeats. You can also choose lines below."
+        "Dashed = non-default configuration; dotted/dash-dot = repeated deployment; "
+        "faded dots = exact repeats. You can also choose lines below."
     )
 
     st.subheader("📄 Filtered Data for Plot Lines")
