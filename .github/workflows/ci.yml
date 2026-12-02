@@ -167,10 +167,21 @@ jobs:
           auth_dir=$(mktemp -d)
           trap 'rm -rf "$auth_dir"' EXIT
           export REGISTRY_AUTH_FILE="$auth_dir/auth.json"
-          printf '%s\n' "$QUAY_TOKEN" | podman login quay.io \
-            --username "$QUAY_USERNAME" --password-stdin
+          printf '%s\n' "$QUAY_TOKEN" | podman login \
+            --username "$QUAY_USERNAME" --password-stdin quay.io
 
-          podman push --retry=3 --retry-delay=5s "$IMAGE:$GITHUB_SHA"
+          push_image() {
+            for attempt in 1 2 3; do
+              if podman push "$1"; then
+                return 0
+              fi
+              echo "Push attempt $attempt failed. Retrying in 5 seconds."
+              sleep 5
+            done
+            podman push "$1"
+          }
+
+          push_image "$IMAGE:$GITHUB_SHA"
 
           # CI can finish out of order. Promote only the current branch tip.
           staging_sha=$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)
@@ -180,4 +191,4 @@ jobs:
           fi
 
           podman tag "$IMAGE:$GITHUB_SHA" "$IMAGE:intlab"
-          podman push --retry=3 --retry-delay=5s "$IMAGE:intlab"
+          push_image "$IMAGE:intlab"
