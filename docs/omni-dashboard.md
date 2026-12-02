@@ -94,22 +94,137 @@ Proposed file set:
 
 | File | Columns | Purpose |
 |---|---:|---|
-| `omni_runs.csv` | ~46 | One row per benchmark point: identity, model/runtime, protocol, workload, outcome, stage metrics. Used by filters, charts, and Filtered Data. |
-| `omni_audio_output.csv` | ~23 core / ~30 with coverage fields | `run_key` + audio-output metrics (TTFP, RTF, duration, underrun, throughput, continuity). |
-| `omni_text_output.csv` | ~34 | `run_key` + text-output metrics: token counts, TTFT/TPOT/ITL, token throughput, plus ASR WER/RTFx/transcription throughput. Offline ASR fills only the WER/RTFx block; online ASR and chat-completions TTS also fill the token/latency block. |
-| `omni_run_config.csv` | ~20 | Provenance and resolved config (`runtime_args`, `extra_body_json`, tokenizer, MLflow parent/experiment IDs, image digest, warmups, turns). Loaded only by View Logs and Runtime Server Configs, not by Filtered Data. |
+| `omni_runs.csv` | **46** | One row per benchmark point. Identity (7) + model/runtime (6) + protocol (11) + workload (7) + outcome (8) + stage (6) + notes (1). Used by filters, charts, and Filtered Data. |
+| `omni_audio_output.csv` | **22 core / 30 with coverage** | `run_key` + audio-output metrics. 22 core, or 30 including the 8 coverage/format fields. |
+| `omni_text_output.csv` | **34** | `run_key` + text-output metrics: sample counts (3), token counts (8), TTFT/TPOT/ITL (12), token throughput (2), ASR quality (8), join key (1). Offline ASR fills only the WER/RTFx block; online ASR and chat-completions TTS also fill the token/latency block. |
+| `omni_run_config.csv` | **20** | 1 join key + 19 provenance/config fields. Loaded only by View Logs and Runtime Server Configs, not by Filtered Data. |
 
-`omni_runs.csv` would contain:
+Column math: 46 runs + 30 audio + 34 text + 20 config = **130 columns total**, but no single view loads all four. A TTS view loads 46 + 30 + 20 = 96; an ASR view loads 46 + 34 + 20 = 100; Filtered Data loads runs + one metric file only (76 or 80).
 
-- Identity: `run_key`, `run_name`, `timestamp_utc`, `repetition`, `cluster`, `deployment_uuid`, `mlflow_run_id`
-- Model/runtime: `model`, `runtime_version`, `image_tag`, `accelerator`, `gpu_count`, `tp`
-- Task/protocol: `task_type`, `profile`, `experiment_phase`, `output_modality`, `benchmark_tool`, `load_generator`, `api_endpoint`, `benchmark_mode`, `response_format`, `tokenizer_override`, `status`
-- Workload: `dataset`, `locale`, `num_prompts`, `request_rate`, `concurrency`, `measured_concurrency`, `short_window`
-- Outcome: `duration_s`, `successful_requests`, `errored_requests`, `e2el_ms_{mean,median,p95,p99}`, `request_throughput_rps`
-- Stage: `stage_0_ttft_ms_{p50,p95}`, `stage_1_ttft_ms_{p50,p95}`, `transfer_tx_ms_{p50,p95}`
-- Notes: `notes`
+### `omni_runs.csv` — 46 columns
 
-Filtered Data should not show all 46 columns either. A task-aware preset of ~14 columns keeps the table readable:
+- **Identity (7):** `run_key`, `run_name`, `timestamp_utc`, `repetition`, `cluster`, `deployment_uuid`, `mlflow_run_id`
+- **Model/runtime (6):** `model`, `runtime_version`, `image_tag`, `accelerator`, `gpu_count`, `tp`
+- **Task/protocol (11):** `task_type`, `profile`, `experiment_phase`, `output_modality`, `benchmark_tool`, `load_generator`, `api_endpoint`, `benchmark_mode`, `response_format`, `tokenizer_override`, `status`
+- **Workload (7):** `dataset`, `locale`, `num_prompts`, `request_rate`, `concurrency`, `measured_concurrency`, `short_window`
+- **Outcome (8):** `duration_s`, `successful_requests`, `errored_requests`, `e2el_ms_{mean,median,p95,p99}` (4), `request_throughput_rps`
+- **Stage (6):** `stage_0_ttft_ms_{p50,p95}` (2), `stage_1_ttft_ms_{p50,p95}` (2), `transfer_tx_ms_{p50,p95}` (2)
+- **Notes (1):** `notes`
+
+7 + 6 + 11 + 7 + 8 + 6 + 1 = **46**.
+
+### `omni_audio_output.csv` — 22 core + 8 coverage = 30
+
+- `run_key` (1)
+- `audio_ttfp_ms_{mean,median,p95,p99}` (4)
+- `audio_rtf_{mean,median,p95,p99}` (4)
+- `audio_duration_s_{mean,median,p95,p99}` (4)
+- `audio_underrun_s_{mean,median,p95,p99}` (4)
+- `audio_throughput_x` (1)
+- `audio_output_duration_s_total` (1)
+- `audio_frames_total` (1)
+- `audio_sample_rate_hz` (1)
+- `audio_continuity_ok_rate` (1)
+- Coverage: `num_audio_ttfp_samples`, `num_audio_rtf_samples`, `audio_skipped_requests`, `missing_audio_duration_count`, `audio_channels`, `audio_bits_per_sample`, `audio_codec`, `audio_underrun_threshold_s` (8)
+
+1 + 4 + 4 + 4 + 4 + 1 + 1 + 1 + 1 + 1 = **22 core**; + 8 coverage = **30**.
+
+### `omni_text_output.csv` — 34
+
+- `run_key` (1)
+- `num_ttft_samples`, `num_tpot_samples`, `num_itl_samples` (3)
+- `prompt_tokens_{requested,total,mean,p99}` (4)
+- `output_tokens_{requested,total,mean,p99}` (4)
+- `ttft_ms_{mean,median,p95,p99}` (4)
+- `tpot_ms_{mean,median,p95,p99}` (4)
+- `itl_ms_{mean,median,p95,p99}` (4)
+- `output_token_throughput`, `total_token_throughput` (2)
+- `wer`, `wer_ci_lower`, `wer_ci_upper` (3)
+- `rtfx`, `transcription_throughput_utterances_s`, `audio_input_duration_s_total`, `normalization`, `language` (5)
+
+1 + 3 + 4 + 4 + 4 + 4 + 4 + 2 + 3 + 5 = **34**.
+
+### `omni_run_config.csv` — 20
+
+`run_key`, `namespace`, `deployment_pod_name`, `mlflow_parent_run_id`, `mlflow_experiment_id`, `model_revision`, `runtime`, `vllm_version`, `vllm_omni_version`, `image_digest`, `runtime_args`, `extra_body_json`, `tokenizer_id`, `dataset_path`, `dataset_split`, `num_warmups`, `turns`, `benchmark_tool_version`, `benchmark_backend`, `status_reason`.
+
+1 join key + 19 provenance/config fields = **20**.
+
+### How the files join
+
+```mermaid
+erDiagram
+    omni_runs ||--o| omni_audio_output : "run_key"
+    omni_runs ||--o| omni_text_output : "run_key"
+    omni_runs ||--|| omni_run_config : "run_key"
+
+    omni_runs {
+        string run_key PK
+        string model
+        string runtime_version
+        string profile
+        string task_type
+        string output_modality
+        string api_endpoint
+        string benchmark_mode
+        int concurrency
+        int measured_concurrency
+    }
+    omni_audio_output {
+        string run_key FK
+        float audio_ttfp_ms_p95
+        float audio_rtf_p95
+        float audio_underrun_s_p95
+        float audio_throughput_x
+    }
+    omni_text_output {
+        string run_key FK
+        float ttft_ms_p95
+        float tpot_ms_p95
+        float wer
+        float rtfx
+    }
+    omni_run_config {
+        string run_key FK
+        string runtime_args
+        string extra_body_json
+        string tokenizer_id
+    }
+```
+
+Join rules:
+
+- `omni_runs` is the spine: exactly one row per benchmark point.
+- `omni_audio_output` has 0 or 1 row per run; present when the run produces audio (TTS through any endpoint).
+- `omni_text_output` has 0 or 1 row per run; present when the run produces text (ASR, or chat-completions TTS).
+- `omni_run_config` has exactly 1 row per run.
+- A chat-completions TTS run joins to **both** metric files with the same `run_key`.
+
+```
+run R1 (audio-speech TTS)   runs 1 ── 1 audio_output ── 1 run_config
+                                  └── 0 text_output
+
+run R2 (chat TTS)           runs 1 ── 1 audio_output ── 1 run_config
+                                  └── 1 text_output
+
+run R3 (ASR)                runs 1 ── 0 audio_output ── 1 run_config
+                                  └── 1 text_output
+```
+
+```python
+runs = pd.read_csv("omni_runs.csv")
+audio = pd.read_csv("omni_audio_output.csv")
+text = pd.read_csv("omni_text_output.csv")
+config = pd.read_csv("omni_run_config.csv")
+
+tts = runs.merge(audio, on="run_key", how="left")
+asr = runs.merge(text, on="run_key", how="left")
+full = runs.merge(audio, on="run_key", how="left") \
+           .merge(text, on="run_key", how="left") \
+           .merge(config, on="run_key", how="left")
+```
+
+Filtered Data should not show all 46 runs columns either. A task-aware preset of ~14 columns keeps the table readable:
 
 - TTS: model, runtime_version, profile, dataset, concurrency, audio TTFP p95, audio RTF p95, audio underrun p95, audio throughput, E2EL p95, duration, successful, errored, status.
 - ASR: model, runtime_version, dataset, language, WER, RTFx, transcription throughput, input audio duration, duration, status.
