@@ -1,6 +1,11 @@
 # Ignore the old mlperf-datasets folder (we now use mlperf-data with lightweight CSV summaries)
 mlperf-datasets/
 
+# The deployed dashboard loads these benchmark datasets from S3.
+/consolidated_dashboard.csv
+/llmd-dashboard.csv
+/cpu_dashboard.csv
+
 # Ignore any large original dataset files if they exist in mlperf-data
 mlperf-data/**/*.pkl
 mlperf-data/**/*.pkl.gz
