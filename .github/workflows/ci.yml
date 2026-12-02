@@ -1,5 +1,5 @@
 # GitHub Actions CI/CD Pipeline for Performance Dashboard
-# This pipeline runs linting, formatting, type checking, and tests
+# This pipeline runs CI checks and publishes the Intlab staging image.
 
 name: CI/CD Pipeline
 
@@ -129,3 +129,55 @@ jobs:
         run: |
           pydocstyle --convention=google .
         continue-on-error: true
+
+  publish-intlab-staging:
+    name: Publish Intlab Staging Image
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'openshift-psap/performance-dashboard' &&
+      github.ref == 'refs/heads/staging'
+    needs: [lint, type-check, test, docs-check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: intlab-staging
+    permissions:
+      contents: read
+    concurrency:
+      group: publish-intlab-staging
+      queue: max
+    env:
+      IMAGE: quay.io/haumesh/rhaiis-dashboard-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build image for Linux amd64
+        run: |
+          podman build --platform linux/amd64 -f Dockerfile.openshift \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$IMAGE:$GITHUB_SHA" .
+
+      - name: Publish to Quay
+        shell: bash
+        env:
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
+        run: |
+          auth_dir=$(mktemp -d)
+          trap 'rm -rf "$auth_dir"' EXIT
+          export REGISTRY_AUTH_FILE="$auth_dir/auth.json"
+          printf '%s\n' "$QUAY_TOKEN" | podman login quay.io \
+            --username "$QUAY_USERNAME" --password-stdin
+
+          podman push --retry=3 --retry-delay=5s "$IMAGE:$GITHUB_SHA"
+
+          # CI can finish out of order. Promote only the current branch tip.
+          staging_sha=$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)
+          if [[ "$staging_sha" != "$GITHUB_SHA" ]]; then
+            echo 'A newer staging commit exists. Skipping the intlab tag update.'
+            exit 0
+          fi
+
+          podman tag "$IMAGE:$GITHUB_SHA" "$IMAGE:intlab"
+          podman push --retry=3 --retry-delay=5s "$IMAGE:intlab"
