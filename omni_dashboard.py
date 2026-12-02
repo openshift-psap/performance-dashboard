@@ -97,10 +97,18 @@ TASK_TYPE_ORDER = [
 
 TASK_HELP = (
     "- **TTS - Voice Clone**: clone a reference voice from an audio sample.\n"
-    "- **TTS - Default Voice**: synthesize with a preset voice.\n"
+    "- **TTS - Default Voice**: synthesize with a preset or automatic voice.\n"
     "- **TTS - Voice Design**: synthesize from a voice description.\n"
     "- **ASR / STT - Transcription**: transcribe audio to text.\n"
     "- **Text - Text generation**: text-to-text generation."
+)
+
+DATASET_HELP = (
+    "- **seed-tts**: reference audio + transcript; voice cloning (Base models).\n"
+    "- **seed-tts-text**: text-only prompts; preset or automatic voice "
+    "(CustomVoice, OmniVoice, Voxtral).\n"
+    "- **seed-tts-design**: voice description + text; voice-design models.\n"
+    "- **(unspecified)**: legacy rows that did not record a dataset."
 )
 
 
@@ -502,7 +510,11 @@ def _multiselect(
 
 
 def _persistent_multiselect(
-    label: str, options: list, key: str, param_key: Optional[str] = None
+    label: str,
+    options: list,
+    key: str,
+    param_key: Optional[str] = None,
+    help_text: Optional[str] = None,
 ) -> list:
     if not options:
         return []
@@ -515,7 +527,7 @@ def _persistent_multiselect(
     if current and not valid:
         valid = options
     st.session_state[key] = valid
-    selected = st.multiselect(label, options, key=key)
+    selected = st.multiselect(label, options, key=key, help=help_text)
     if param_key:
         _persist_filter(param_key, selected, options)
     return selected
@@ -642,6 +654,7 @@ def _main_filters(df: pd.DataFrame) -> pd.DataFrame:
             dataset_options,
             "omni_dataset",
             "omni_datasets",
+            help_text=DATASET_HELP,
         )
         if datasets:
             filtered = filtered[filtered["dataset_filter"].isin(datasets)]
