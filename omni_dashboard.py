@@ -51,6 +51,7 @@ MLFLOW_BASE_URL = os.environ.get("MLFLOW_BASE_URL", MLFLOW_TRACKING_URI)
 MLFLOW_WORKSPACE = os.environ.get("MLFLOW_WORKSPACE", "")
 OMNI_MLFLOW_EXPERIMENT_ID = os.environ.get("OMNI_MLFLOW_EXPERIMENT_ID", "392")
 MLFLOW_LOG_ARTIFACT_PREFIX = os.environ.get("MLFLOW_LOG_ARTIFACT_PREFIX", "logs")
+MAX_LOG_DISPLAY_CHARS = 2_000_000
 OMNI_LOG_DIR = os.environ.get("OMNI_LOG_DIR", "datasets/omni/logs")
 S3_LOGS_BUCKET = os.environ.get("S3_LOGS_BUCKET", "")
 S3_LOGS_PREFIX = os.environ.get("S3_LOGS_PREFIX", "logs/")
@@ -998,6 +999,66 @@ def _fetch_log(
     raise ValueError(f"Unknown log source: {source}")
 
 
+def _log_deployment_key(row: pd.Series) -> str:
+    """Group concurrency children under one deployment/configuration."""
+    uuid = str(row.get("deployment_uuid") or "").strip()
+    if uuid and uuid.lower() not in ("nan", "none"):
+        return "uuid:" + uuid
+    return "config:" + "|".join(
+        str(row.get(key) or "").strip()
+        for key in ("model", "runtime_version", "profile", "task_type", "dataset")
+    )
+
+
+def _log_deployment_label(row: pd.Series) -> str:
+    model = str(row.get("model") or "?").split("/")[-1]
+    parts = [
+        model,
+        str(row.get("runtime_version") or "").strip(),
+        str(row.get("profile") or "").strip(),
+        _task_label(row.get("task_type")),
+        str(row.get("dataset") or "").strip(),
+    ]
+    return " | ".join(
+        part for part in parts if part and part not in ("nan", "unknown")
+    )
+
+
+def _prefer_log_candidates(candidates: list, preferred_names: list) -> list:
+    """Prefer an exact artifact filename, then a loose stem match."""
+    for name in preferred_names:
+        exact = [c for c in candidates if Path(c["path"]).name == name]
+        if exact:
+            return exact
+    for name in preferred_names:
+        stem = Path(name).stem
+        loose = [c for c in candidates if stem in Path(c["path"]).name]
+        if loose:
+            return loose
+    return candidates
+
+
+def _group_has_mlflow(group: pd.DataFrame) -> bool:
+    if "mlflow_run_id" not in group.columns:
+        return False
+    return (
+        group["mlflow_run_id"].fillna("").astype(str).str.strip().ne("").any()
+    )
+
+
+def _group_is_matrix(group: pd.DataFrame) -> bool:
+    if "experiment_phase" not in group.columns:
+        return False
+    return (
+        group["experiment_phase"]
+        .fillna("")
+        .astype(str)
+        .str.strip()
+        .eq("matrix")
+        .any()
+    )
+
+
 def _view_logs(df: pd.DataFrame):
     st.subheader("📋 View Logs")
 
@@ -1010,33 +1071,144 @@ def _view_logs(df: pd.DataFrame):
         st.info("No run_name column is available in the data.")
         return
 
-    logs_df = df.dropna(subset=["run_name"]).drop_duplicates(subset=["run_name"]).copy()
+    logs_df = df.dropna(subset=["run_name"]).copy()
     if logs_df.empty:
         st.info("No runs with a run name are available in the current filters.")
         return
 
-    selected_run = st.selectbox(
-        "Select a run to view its log:",
-        logs_df["run_name"].tolist(),
-        format_func=lambda name: _log_run_label(
-            logs_df.loc[logs_df["run_name"] == name].iloc[0]
-        ),
-        key="omni_log_run",
+    logs_df["_concurrency"] = pd.to_numeric(
+        logs_df["concurrency"], errors="coerce"
     )
-    row = logs_df.loc[logs_df["run_name"] == selected_run].iloc[0]
-    run_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(selected_run))[:80]
+    logs_df["_deployment_key"] = logs_df.apply(_log_deployment_key, axis=1)
 
-    candidates, errors = _log_candidates(row)
+    grouped = []
+    for key, group in logs_df.groupby("_deployment_key", sort=False):
+        group = group.sort_values("_concurrency")
+        grouped.append(
+            {
+                "key": key,
+                "label": _log_deployment_label(group.iloc[0]),
+                "group": group,
+            }
+        )
+    label_counts = {}
+    for item in grouped:
+        label_counts[item["label"]] = label_counts.get(item["label"], 0) + 1
+    for item in grouped:
+        if label_counts[item["label"]] > 1:
+            first = item["group"].iloc[0]
+            uuid = str(first.get("deployment_uuid") or "").strip()
+            suffix = (
+                uuid[:8]
+                if uuid and uuid.lower() not in ("nan", "none")
+                else str(first.get("run_name") or "")[:24]
+            )
+            item["label"] = f"{item['label']} | {suffix}"
+    grouped.sort(
+        key=lambda item: (
+            0
+            if _group_has_mlflow(item["group"])
+            and _group_is_matrix(item["group"])
+            else 1,
+            item["label"],
+        )
+    )
+
+    options = [item["key"] for item in grouped]
+    labels = {item["key"]: item["label"] for item in grouped}
+    if st.session_state.get("omni_log_deployment") not in options:
+        st.session_state["omni_log_deployment"] = options[0]
+    selected_key = st.selectbox(
+        "Select a deployment:",
+        options,
+        format_func=lambda key: labels[key],
+        key="omni_log_deployment",
+        help="One entry per deployment/configuration. Server and bench logs are selected below.",
+    )
+    item = next(item for item in grouped if item["key"] == selected_key)
+    group = item["group"]
+    label = item["label"]
+
+    concurrency_values = sorted(
+        {
+            int(value)
+            for value in group["_concurrency"].dropna()
+            if float(value).is_integer()
+        }
+    )
+    source_options = ["Server log (vLLM)"] + [
+        f"Bench log — c{value}" for value in concurrency_values
+    ]
+    if st.session_state.get("omni_log_source") not in source_options:
+        st.session_state["omni_log_source"] = source_options[0]
+    source = st.radio(
+        "Log source:",
+        source_options,
+        horizontal=True,
+        key="omni_log_source",
+        help="The vLLM server log is per deployment; bench logs are per concurrency.",
+    )
+
+    errors = []
+    candidates = []
+    if source == "Server log (vLLM)":
+        rows_to_try = []
+        c1 = group[group["_concurrency"] == 1]
+        if not c1.empty:
+            rows_to_try.append(c1.iloc[0])
+        for _, candidate_row in group.iterrows():
+            if c1.empty or candidate_row["run_name"] != c1.iloc[0]["run_name"]:
+                rows_to_try.append(candidate_row)
+        for candidate_row in rows_to_try:
+            row_candidates, row_errors = _log_candidates(candidate_row)
+            matches = [
+                candidate
+                for candidate in row_candidates
+                if Path(candidate["path"]).name == "server.log"
+            ]
+            if matches:
+                candidates = matches
+                errors = row_errors
+                break
+            if row_candidates and not candidates:
+                candidates = row_candidates
+                errors = row_errors
+        candidates = _prefer_log_candidates(candidates, ["server.log"])
+        if candidates and not any(
+            Path(candidate["path"]).name == "server.log"
+            for candidate in candidates
+        ):
+            st.caption(
+                "Server log not found for this deployment; showing the available log instead."
+            )
+    else:
+        concurrency_by_source = {
+            f"Bench log — c{value}": value for value in concurrency_values
+        }
+        concurrency = concurrency_by_source[source]
+        target_rows = group[group["_concurrency"] == concurrency]
+        if target_rows.empty:
+            st.warning(f"No run found for concurrency {concurrency}.")
+            return
+        row = target_rows.iloc[0]
+        candidates, errors = _log_candidates(row)
+        candidates = _prefer_log_candidates(
+            candidates,
+            [f"cell_c{concurrency}.log", f"saturation_c{concurrency}.log"],
+        )
+
     if not candidates:
-        st.warning("Log not available for this run.")
+        st.warning("Log not available for this deployment.")
         if errors:
             st.caption(errors[0])
         return
 
+    result_key = f"{selected_key}|{source}"
+    safe_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", result_key)[:100]
     if st.button(
-        "🔍 Fetch Log", type="primary", key=f"omni_fetch_log_{run_key}"
+        "🔍 Fetch Log", type="primary", key=f"omni_fetch_log_{safe_key}"
     ):
-        result = {"run": selected_run, "content": None, "error": None}
+        result = {"run": result_key, "content": None, "error": None}
         for candidate in candidates:
             try:
                 result["content"] = _fetch_log(
@@ -1053,28 +1225,35 @@ def _view_logs(df: pd.DataFrame):
         st.session_state["omni_log_result"] = result
 
     cached = st.session_state.get("omni_log_result")
-    if not cached or cached.get("run") != selected_run:
+    if not cached or cached.get("run") != result_key:
         return
 
     if cached.get("error"):
-        st.warning(f"Log not available for this run: {cached['error']}")
+        st.warning(f"Log not available for this deployment: {cached['error']}")
         return
 
     content = cached.get("content") or ""
-    st.success(f"Log loaded for `{selected_run}`")
+    st.success(f"Log loaded for {label} — {source}")
+    display_content = content
+    if len(content) > MAX_LOG_DISPLAY_CHARS:
+        display_content = content[-MAX_LOG_DISPLAY_CHARS:]
+        st.caption(
+            f"Showing the last {MAX_LOG_DISPLAY_CHARS // 1_000_000} MB of "
+            f"{len(content) / 1_000_000:.1f} MB. Download the full log below."
+        )
     st.text_area(
         "Log output",
-        value=content,
+        value=display_content,
         height=600,
         disabled=True,
-        key=f"omni_log_full_{run_key}",
+        key=f"omni_log_full_{safe_key}",
     )
     st.download_button(
         "⬇️ Download Full Log",
         data=content,
-        file_name=f"{run_key}.log",
+        file_name=f"{safe_key}.log",
         mime="text/plain",
-        key=f"omni_download_log_{run_key}",
+        key=f"omni_download_log_{safe_key}",
     )
 
 
