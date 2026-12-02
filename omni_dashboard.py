@@ -139,6 +139,7 @@ PLOT_CUSTOM_DATA = [
     "task_label",
     "dataset",
     "concurrency",
+    "num_prompts",
     "deployment_uuid_hover",
     "runtime_args_hover",
 ]
@@ -153,6 +154,7 @@ OMNI_DISPLAY_COLUMNS = [
     "task_type",
     "dataset",
     "concurrency",
+    "num_prompts",
     "audio_ttfp_ms_p95",
     "audio_rtf_p95",
     "audio_underrun_s_p95",
@@ -218,11 +220,7 @@ OMNI_METRICS = {
     "WER": "wer",
     "RTFx": "rtfx",
     "Transcription throughput (utt/s)": "transcription_throughput_utterances_s",
-}
-
-OMNI_X_AXES = {
-    "Concurrency": "concurrency",
-    "Model": "model",
+    "Requests sent (N)": "num_prompts",
 }
 
 
@@ -1124,24 +1122,29 @@ def _performance_plots(df: pd.DataFrame):
     if selected_mode:
         st.session_state[mode_key] = toggle_default
 
-    col1, col2, col3, col4 = st.columns([1.2, 1.2, 1, 0.7])
-    with col1:
-        x_label = st.selectbox(
-            "Select X-Axis", list(OMNI_X_AXES), key="omni_perf_x_axis"
-        )
+    x_label = "Concurrency"
+    x_axis = "concurrency"
     metrics = _available_metrics(df)
     if not metrics:
         st.warning("No metrics with data are available for the current filters.")
         return
-    with col2:
+    col1, col2, col3, col4 = st.columns([1.6, 1, 0.8, 1.1])
+    with col1:
         y_label = st.selectbox(
             "Select Y-Axis", list(metrics), key="omni_perf_y_axis"
         )
-    with col4:
+    with col3:
         streaming_on = st.toggle(
             "Streaming",
             key=mode_key,
             help="Show streaming results (on) or non-streaming results (off).",
+        )
+    with col4:
+        include_legacy = st.toggle(
+            "Include 3.5 legacy (N=100)",
+            value=False,
+            key="omni_perf_include_legacy",
+            help="3.5 legacy runs used N=100; the 3.6 matrix uses N=1000.",
         )
     if "streaming" in mode_values and "non_streaming" in mode_values:
         desired_param = "1" if streaming_on else "0"
@@ -1149,10 +1152,11 @@ def _performance_plots(df: pd.DataFrame):
             st.query_params["omni_streaming"] = desired_param
     elif "omni_streaming" in st.query_params:
         del st.query_params["omni_streaming"]
-    x_axis = OMNI_X_AXES[x_label]
     y_axis = metrics[y_label]
 
     sub = df.dropna(subset=[x_axis, y_axis]).copy()
+    if not include_legacy and "experiment_phase" in sub.columns:
+        sub = sub[sub["experiment_phase"] != "legacy"].copy()
     if "experiment_phase" in sub.columns:
         # CI smoke runs are one-off c1 validation points, not comparison data.
         sub = sub[sub["experiment_phase"] != "ci"].copy()
@@ -1171,7 +1175,7 @@ def _performance_plots(df: pd.DataFrame):
             {float(value) for value in sub["concurrency"].dropna()}
         )
         if concurrency_values:
-            with col3:
+            with col2:
                 if (
                     "omni_perf_max_concurrency" in st.session_state
                     and st.session_state["omni_perf_max_concurrency"]
@@ -1188,9 +1192,11 @@ def _performance_plots(df: pd.DataFrame):
                     ),
                 )
             sub = sub[sub["concurrency"] <= max_conc]
-    else:
-        with col3:
-            st.caption("Model axis is useful for offline ASR metrics (WER, RTFx).")
+
+    st.caption(
+        "3.5 legacy runs use N=100; the 3.6 matrix uses N=1000. "
+        "Hover a point for its request count, or select 'Requests sent (N)' as the Y-axis."
+    )
 
     if sub.empty:
         st.info(f"No data available for '{y_label}' with these filters.")
@@ -1292,16 +1298,13 @@ def _performance_plots(df: pd.DataFrame):
         trace.marker.line = {"width": 1, "color": "white"}
         trace.opacity = float(first["line_opacity"])
         trace.legendgroup = first["run_identifier"]
-        concurrency_line = (
-            "" if x_axis == "concurrency" else "Concurrency: %{customdata[5]}<br>"
-        )
         uuid_line = (
-            "UUID: %{customdata[6]}<br>"
+            "UUID: %{customdata[7]}<br>"
             if first.get("deployment_uuid_hover")
             else ""
         )
         runtime_line = (
-            "Runtime args:<br>%{customdata[7]}<br>"
+            "Runtime args:<br>%{customdata[8]}<br>"
             if first.get("runtime_args")
             else ""
         )
@@ -1313,7 +1316,7 @@ def _performance_plots(df: pd.DataFrame):
             "Version: %{customdata[2]}<br>"
             "Task: %{customdata[3]}<br>"
             "Dataset: %{customdata[4]}<br>"
-            + concurrency_line
+            "Requests: %{customdata[6]}<br>"
             + uuid_line
             + runtime_line
             + "<extra></extra>"
@@ -1335,6 +1338,70 @@ def _performance_plots(df: pd.DataFrame):
             "yanchor": "top",
         },
     )
+
+    def _merge_plot_selection():
+        points = st.session_state["omni_perf_chart"]["selection"]["points"]
+        merged = set(st.session_state.get("omni_perf_lines", []))
+        for point in points or []:
+            curve = point.get("curveNumber") if isinstance(point, dict) else None
+            if curve is not None and 0 <= curve < len(fig.data):
+                merged.add(fig.data[curve].meta or fig.data[curve].name)
+        st.session_state["omni_perf_lines"] = sorted(merged)
+
+    def _clear_comparison():
+        st.session_state["omni_perf_lines"] = []
+
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        theme=None,
+        key="omni_perf_chart",
+        on_select=_merge_plot_selection,
+        selection_mode=("points", "box", "lasso"),
+    )
+    st.caption(
+        "Click points, or box/lasso-select an area, to add lines to the comparison. "
+        "Dashed = non-default configuration; dotted/dash-dot = repeated deployment; "
+        "faded dots = exact repeats. You can also choose lines below."
+    )
+
+    trace_labels = (
+        sub.drop_duplicates("trace_label")
+        .set_index("trace_label")["legend_label"]
+        .to_dict()
+    )
+    series_options = sorted(sub["trace_label"].unique())
+    if "omni_perf_lines" in st.session_state:
+        st.session_state["omni_perf_lines"] = [
+            line
+            for line in st.session_state["omni_perf_lines"]
+            if line in series_options
+        ]
+    selected_lines = st.multiselect(
+        "Plot lines to compare",
+        series_options,
+        key="omni_perf_lines",
+        format_func=lambda key: trace_labels.get(key, key),
+    )
+
+    st.subheader("📄 Filtered Data for Plot Lines")
+    st.caption("The table shows the source rows for the selected plot lines.")
+    if selected_lines:
+        selected_view = _blank_nan(
+            _display_frame(sub[sub["trace_label"].isin(selected_lines)])
+        )
+        st.dataframe(
+            selected_view,
+            use_container_width=True,
+            hide_index=True,
+            column_config=_link_column_config(selected_view),
+        )
+        if st.button(
+            "Clear comparison", key="omni_perf_clear", on_click=_clear_comparison
+        ):
+            pass
+    else:
+        st.caption("No plot lines selected.")
 
     if customizable_series:
         with st.expander("🎨 Customize", expanded=False):
@@ -1382,80 +1449,6 @@ def _performance_plots(df: pd.DataFrame):
             custom_shapes[selected_series] = selected_shape
             st.session_state["omni_perf_custom_colors"] = custom_colors
             st.session_state["omni_perf_custom_shapes"] = custom_shapes
-            for trace in fig.data:
-                trace_rows = sub[sub["trace_label"] == trace.meta]
-                if trace_rows.empty:
-                    continue
-                first = trace_rows.iloc[0]
-                if first["run_identifier"] != selected_series:
-                    continue
-                trace.line.color = selected_color
-                trace.marker.color = selected_color
-                trace.marker.symbol = selected_shape
-
-    trace_labels = (
-        sub.drop_duplicates("trace_label")
-        .set_index("trace_label")["legend_label"]
-        .to_dict()
-    )
-    series_options = sorted(sub["trace_label"].unique())
-    if "omni_perf_lines" in st.session_state:
-        st.session_state["omni_perf_lines"] = [
-            line
-            for line in st.session_state["omni_perf_lines"]
-            if line in series_options
-        ]
-    selected_lines = st.multiselect(
-        "Plot lines to compare",
-        series_options,
-        key="omni_perf_lines",
-        format_func=lambda key: trace_labels.get(key, key),
-    )
-
-    def _merge_plot_selection():
-        points = st.session_state["omni_perf_chart"]["selection"]["points"]
-        merged = set(st.session_state.get("omni_perf_lines", []))
-        for point in points or []:
-            curve = point.get("curveNumber") if isinstance(point, dict) else None
-            if curve is not None and 0 <= curve < len(fig.data):
-                merged.add(fig.data[curve].meta or fig.data[curve].name)
-        st.session_state["omni_perf_lines"] = sorted(merged)
-
-    def _clear_comparison():
-        st.session_state["omni_perf_lines"] = []
-
-    st.plotly_chart(
-        fig,
-        use_container_width=True,
-        theme=None,
-        key="omni_perf_chart",
-        on_select=_merge_plot_selection,
-        selection_mode=("points", "box", "lasso"),
-    )
-    st.caption(
-        "Click points, or box/lasso-select an area, to add lines to the comparison. "
-        "Dashed = non-default configuration; dotted/dash-dot = repeated deployment; "
-        "faded dots = exact repeats. You can also choose lines below."
-    )
-
-    st.subheader("📄 Filtered Data for Plot Lines")
-    st.caption("The table shows the source rows for the selected plot lines.")
-    if selected_lines:
-        selected_view = _blank_nan(
-            _display_frame(sub[sub["trace_label"].isin(selected_lines)])
-        )
-        st.dataframe(
-            selected_view,
-            use_container_width=True,
-            hide_index=True,
-            column_config=_link_column_config(selected_view),
-        )
-        if st.button(
-            "Clear comparison", key="omni_perf_clear", on_click=_clear_comparison
-        ):
-            pass
-    else:
-        st.caption("No plot lines selected.")
 
 
 def _concurrency_sort(value: str) -> tuple:
