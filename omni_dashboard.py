@@ -225,6 +225,24 @@ def _available_metrics(frame: pd.DataFrame) -> dict:
         if column in frame.columns and frame[column].notna().any()
     }
 
+
+def _resolve_benchmark_mode(
+    available_modes: set, preferred_streaming: bool
+) -> tuple:
+    """Pick streaming/non-streaming from the modes present in the filtered data."""
+    has_streaming = "streaming" in available_modes
+    has_non_streaming = "non_streaming" in available_modes
+    if has_streaming and not has_non_streaming:
+        return "streaming", True
+    if has_non_streaming and not has_streaming:
+        return "non_streaming", False
+    if has_streaming and has_non_streaming:
+        if preferred_streaming:
+            return "streaming", True
+        return "non_streaming", False
+    return "", bool(preferred_streaming)
+
+
 COMPARE_STATISTICS = ["Mean", "Median", "P95", "P99"]
 
 COMPARE_METRIC_FAMILIES = {
@@ -741,6 +759,8 @@ def _log_rank(path: str, concurrency: str) -> tuple:
     score = 0
     if "full" in name:
         score += 100
+    elif "server" in name:
+        score += 95
     elif "startup" in name:
         score += 80
     elif "saturation" in name or "bench" in name or re.search(r"_c\d+(?:\D|$)", name):
@@ -768,12 +788,18 @@ def _list_mlflow_logs(run_id: str, prefix: str, tracking_uri: str) -> list:
 
 def _mlflow_log_candidates(row: pd.Series) -> tuple:
     run_id = str(row.get("mlflow_run_id") or "").strip()
-    if not MLFLOW_TRACKING_URI or not run_id or run_id.lower() == "nan":
+    if not run_id or run_id.lower() == "nan":
         return [], []
+    if not MLFLOW_TRACKING_URI:
+        return [], [
+            "MLflow is not configured; set MLFLOW_TRACKING_URI to load run artifacts."
+        ]
     try:
         paths = _list_mlflow_logs(
             run_id, MLFLOW_LOG_ARTIFACT_PREFIX, MLFLOW_TRACKING_URI
         )
+        if not paths and MLFLOW_LOG_ARTIFACT_PREFIX:
+            paths = _list_mlflow_logs(run_id, "", MLFLOW_TRACKING_URI)
     except Exception as exc:
         return [], [f"MLflow: {exc}"]
     return [
@@ -892,6 +918,11 @@ def _fetch_log(
 def _view_logs(df: pd.DataFrame):
     st.subheader("📋 View Logs")
 
+    if not MLFLOW_TRACKING_URI:
+        st.caption(
+            "MLflow is not configured; set MLFLOW_TRACKING_URI to load run artifacts."
+        )
+
     if "run_name" not in df.columns:
         st.info("No run_name column is available in the data.")
         return
@@ -988,7 +1019,27 @@ def _performance_plots(df: pd.DataFrame):
         "💡 **Tip:** Click on the full screen view (⛶) of the graph to get a detailed view."
     )
 
-    col1, col2, col3 = st.columns(3)
+    mode_values = set()
+    if "benchmark_mode" in df.columns:
+        mode_values = {
+            str(value).strip().lower()
+            for value in df["benchmark_mode"].dropna().unique()
+            if str(value).strip()
+        }
+    mode_key = "omni_perf_streaming"
+    preferred_streaming = st.session_state.get(mode_key, True)
+    streaming_param = _query_first("omni_streaming")
+    if streaming_param in ("0", "false", "off"):
+        preferred_streaming = False
+    elif streaming_param in ("1", "true", "on"):
+        preferred_streaming = True
+    selected_mode, toggle_default = _resolve_benchmark_mode(
+        mode_values, preferred_streaming
+    )
+    if selected_mode:
+        st.session_state[mode_key] = toggle_default
+
+    col1, col2, col3, col4 = st.columns([1.2, 1.2, 1, 0.7])
     with col1:
         x_label = st.selectbox(
             "Select X-Axis", list(OMNI_X_AXES), key="omni_perf_x_axis"
@@ -1001,6 +1052,18 @@ def _performance_plots(df: pd.DataFrame):
         y_label = st.selectbox(
             "Select Y-Axis", list(metrics), key="omni_perf_y_axis"
         )
+    with col4:
+        streaming_on = st.toggle(
+            "Streaming",
+            key=mode_key,
+            help="Show streaming results (on) or non-streaming results (off).",
+        )
+    if "streaming" in mode_values and "non_streaming" in mode_values:
+        desired_param = "1" if streaming_on else "0"
+        if _query_first("omni_streaming") != desired_param:
+            st.query_params["omni_streaming"] = desired_param
+    elif "omni_streaming" in st.query_params:
+        del st.query_params["omni_streaming"]
     x_axis = OMNI_X_AXES[x_label]
     y_axis = metrics[y_label]
 
@@ -1008,6 +1071,14 @@ def _performance_plots(df: pd.DataFrame):
     if "experiment_phase" in sub.columns:
         # CI smoke runs are one-off c1 validation points, not comparison data.
         sub = sub[sub["experiment_phase"] != "ci"].copy()
+    if mode_values:
+        active_mode = "streaming" if streaming_on else "non_streaming"
+        if active_mode not in mode_values:
+            active_mode, _ = _resolve_benchmark_mode(mode_values, streaming_on)
+        if active_mode:
+            sub = sub[
+                sub["benchmark_mode"].astype(str).str.lower() == active_mode
+            ].copy()
     if x_axis == "concurrency":
         sub["concurrency"] = pd.to_numeric(sub["concurrency"], errors="coerce")
         sub = sub.dropna(subset=["concurrency"])
