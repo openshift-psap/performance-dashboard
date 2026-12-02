@@ -942,6 +942,11 @@ def _compute_overview_data(
             "higher_is_better": False,
         },
     }
+    total_tput_cfg = {
+        "column": "total_tok/sec",
+        "aggregation": "geom_mean",
+        "higher_is_better": True,
+    }
 
     df_curr = df[df["version"] == CURRENT].copy()
     df_prev = df[df["version"] == PREVIOUS].copy()
@@ -1015,6 +1020,12 @@ def _compute_overview_data(
             row[f"{mname}_similar"] = similar
         for mname, mc in p50_metrics_cfg.items():
             row[f"{mname}_pct"] = compare_two_datasets(cd, pd_, mc, conc_for_geomean)[0]
+        total_pct, total_better, _, _, total_similar = compare_two_datasets(
+            cd, pd_, total_tput_cfg, conc_for_geomean
+        )
+        row["Total Throughput_pct"] = total_pct
+        row["Total Throughput_better"] = total_better
+        row["Total Throughput_similar"] = total_similar
         combo_results.append(row)
 
     # --- Aggregate KPIs ---
@@ -2682,6 +2693,12 @@ def render_overview_section(df):
         upstream=ov_upstream,
         additional=ov_additional,
     )
+    if data["total_cmp"] == 0:
+        st.info(
+            "No matching benchmark configurations with comparable throughput were "
+            f"found for {ov_current} vs {ov_previous}."
+        )
+        return
 
     # ── Row 1: Top-level KPI cards ──────────────────────────────────
     c1, c2, c3 = st.columns(3)
@@ -3489,6 +3506,7 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
 
     heatmap_cols = [
         ("Throughput", True, "Mean Output Throughput (tok/s)"),
+        ("Total Throughput", True, "Total Throughput (Geometric Mean)"),
         ("E2E Latency", False, "Median E2E Latency (s)"),
         ("TTFT P95", False, "P95 TTFT (ms)"),
         ("ITL P95", False, "P95 ITL (ms)"),
@@ -7030,8 +7048,7 @@ def render_compare_versions_summary_section(df, use_expander=True):
                 help=(
                     "Choose which concurrency levels to include in geometric mean calculations. "
                     "Only concurrency levels common to both versions are shown. "
-                    "Concurrency 1 is excluded by default (not representative of production workloads). "
-                    "Peak throughput always uses all available concurrency levels."
+                    "Concurrency 1 is excluded by default (not representative of production workloads)."
                 ),
             )
             if not selected_concurrencies:
@@ -7041,8 +7058,7 @@ def render_compare_versions_summary_section(df, use_expander=True):
             st.caption(
                 f"ℹ️ Geometric mean metrics use concurrency levels: "
                 f"{', '.join(str(c) for c in sorted(selected_concurrencies))} "
-                f"(C=1 excluded by default — not representative of production workloads). "
-                f"Peak throughput uses all common concurrency levels."
+                f"(C=1 excluded by default — not representative of production workloads)."
             )
         else:
             selected_conc_set = set()
@@ -7122,15 +7138,6 @@ def render_compare_versions_summary_section(df, use_expander=True):
                 - Geometric mean: (2.0 x 0.5)^0.5 - 1 = 1.0 - 1 = 0% ✅ (correct: doubling then halving = no net change)
                 - Better for ratios/percentages because it respects multiplicative relationships
 
-                **Peak Change Calculation:**
-                - **For Throughput**: `((Version 1 Max - Version 2 Max) / Version 2 Max) x 100`
-                  - Compares maximum throughput values (best = highest performance)
-                  - Higher is better
-                - **For Latency (TTFT/ITL)**: `((Version 1 Latency @ Max Throughput - Version 2 Latency @ Max Throughput) / Version 2 Latency @ Max Throughput) x 100`
-                  - Compares latency values at the concurrency where max throughput occurs for each version
-                  - This shows latency characteristics at peak performance
-                  - Lower is better
-
                 **How to Interpret the Percentage Values:**
 
                 The percentage shows how much higher or lower V1's values are compared to V2:
@@ -7144,14 +7151,9 @@ def render_compare_versions_summary_section(df, use_expander=True):
 
                 *Example*: If TTFT shows +10%, it means V1's time-to-first-token is 10% higher (slower) than V2's.
 
-                **Status Classification:**
-                The status emoji is determined by consensus across all four metrics (Mean, Median, Geometric Mean, and Peak change):
-                - 🟢 **Better**: At least 3 out of 4 metrics move beyond their threshold
-                - 🟡 **Similar**: Mixed signals or all metrics stay within their threshold
-                - 🔴 **Worse**: At least 3 out of 4 metrics move beyond their threshold
-                - Thresholds: P50 metrics ±{P50_THRESHOLD_PCT:.0f}%; P95 metrics ±{P95_THRESHOLD_PCT:.0f}%
-
-                This consensus approach provides a more robust assessment by requiring multiple metrics to agree before declaring a clear winner or loser.
+                **Status Markers:**
+                Each summary cell is evaluated independently. Green means Version 1 is better, red means it is worse, and yellow means the change is within the metric's similarity threshold.
+                Thresholds: P50 metrics ±{P50_THRESHOLD_PCT:.0f}%; P95 metrics ±{P95_THRESHOLD_PCT:.0f}%
 
                 **Note**: Each accelerator-TP combination is compared independently across all common concurrency levels.
                     """)
@@ -7159,12 +7161,6 @@ def render_compare_versions_summary_section(df, use_expander=True):
 
         # Define metrics to compare
         metrics_config = {
-            "Peak Output Throughput": {
-                "column": "output_tok/sec",
-                "aggregation": "peak",
-                "higher_is_better": True,
-                "show_concurrency": True,
-            },
             "Output Throughput (Geometric Mean)": {
                 "column": "output_tok/sec",
                 "aggregation": "geom_mean",
@@ -7499,9 +7495,7 @@ def render_compare_versions_summary_section(df, use_expander=True):
             st.markdown(
                 "**📊 View detailed graphs** — click any metric to compare across concurrency levels:"
             )
-            # Exclude "Peak Output Throughput" (same underlying graph as
-            # Output Throughput since both use output_tok/sec vs concurrency)
-            btn_metrics = [m for m in metrics_config if m != "Peak Output Throughput"]
+            btn_metrics = list(metrics_config)
             btn_cols = st.columns(len(btn_metrics))
             for i, m_name in enumerate(btn_metrics):
                 with btn_cols[i]:
@@ -7533,10 +7527,6 @@ def render_compare_versions_summary_section(df, use_expander=True):
                 "Model": st.column_config.TextColumn(
                     "Model",
                     help="Model name with parallelism configuration (TP or DP). When versions use different parallelism, shown as V1 → V2.",
-                ),
-                "Peak Output Throughput": st.column_config.TextColumn(
-                    "Peak Output Throughput",
-                    help="Maximum output tokens/sec achieved. Shows peak concurrency for V1 vs V2 (e.g. peak@200 vs 100).",
                 ),
                 "Output Throughput (Geometric Mean)": st.column_config.TextColumn(
                     "Output Throughput (Geometric Mean)",
