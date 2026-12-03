@@ -450,6 +450,9 @@ COMPARE_KEYS = [
     "tp",
     "accelerator",
     "response_format",
+    "recipe",
+    "num_prompts",
+    "benchmark_mode",
 ]
 COMPARE_FLAT_THRESHOLD_PCT = 1.0
 
@@ -460,22 +463,21 @@ OMNI_NAV_GROUPS = [
 ]
 
 
-def _read_csv_from_s3(bucket: str, key: str, region: str = "us-east-1") -> pd.DataFrame:
+def _s3_client(region: str):
+    """Return an S3 client using the normal AWS credential chain."""
     import boto3
     from botocore import UNSIGNED
     from botocore.config import Config
 
-    if AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY:
-        client = boto3.client(
-            "s3",
-            region_name=region,
-            aws_access_key_id=AWS_ACCESS_KEY_ID,
-            aws_secret_access_key=AWS_SECRET_ACCESS_KEY,
-        )
-    else:
-        client = boto3.client(
+    if os.environ.get("S3_ANONYMOUS", "").strip().lower() in ("1", "true", "yes"):
+        return boto3.client(
             "s3", region_name=region, config=Config(signature_version=UNSIGNED)
         )
+    return boto3.client("s3", region_name=region)
+
+
+def _read_csv_from_s3(bucket: str, key: str, region: str = "us-east-1") -> pd.DataFrame:
+    client = _s3_client(region)
     obj = client.get_object(Bucket=bucket, Key=key)
     return pd.read_csv(obj["Body"], low_memory=False)
 
@@ -1010,12 +1012,19 @@ def _local_log_candidates(row: pd.Series) -> tuple:
     tokens = sorted(set(tokens))
     if not tokens:
         return [], []
+
+    def _matches(path: Path) -> bool:
+        parts = path.parts
+        name = path.name
+        for token in tokens:
+            if token in parts:
+                return True
+            if re.search(rf"(?<![A-Za-z0-9]){re.escape(token)}(?![A-Za-z0-9])", name):
+                return True
+        return False
+
     try:
-        matches = [
-            path
-            for path in root.rglob("*.log")
-            if any(token in str(path) for token in tokens)
-        ]
+        matches = [path for path in root.rglob("*.log") if _matches(path)]
     except Exception as exc:
         return [], [f"Local logs: {exc}"]
     return [
@@ -1074,21 +1083,7 @@ def _fetch_log(
         return Path(path).read_text(encoding="utf-8", errors="replace")
 
     if source == "s3":
-        import boto3
-        from botocore import UNSIGNED
-        from botocore.config import Config
-
-        if AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY:
-            client = boto3.client(
-                "s3",
-                region_name=s3_region,
-                aws_access_key_id=AWS_ACCESS_KEY_ID,
-                aws_secret_access_key=AWS_SECRET_ACCESS_KEY,
-            )
-        else:
-            client = boto3.client(
-                "s3", region_name=s3_region, config=Config(signature_version=UNSIGNED)
-            )
+        client = _s3_client(s3_region)
         response = client.get_object(Bucket=s3_bucket, Key=path)
         return response["Body"].read().decode("utf-8", errors="replace")
 
@@ -1118,18 +1113,21 @@ def _log_deployment_label(row: pd.Series) -> str:
     return " | ".join(part for part in parts if part and part not in ("nan", "unknown"))
 
 
-def _prefer_log_candidates(candidates: list, preferred_names: list) -> list:
-    """Prefer an exact artifact filename, then a loose stem match."""
+def _prefer_log_candidates(
+    candidates: list, preferred_names: list, fallback: bool = True
+) -> list:
+    """Prefer an exact artifact filename, then a delimited stem match."""
     for name in preferred_names:
         exact = [c for c in candidates if Path(c["path"]).name == name]
         if exact:
             return exact
     for name in preferred_names:
         stem = Path(name).stem
-        loose = [c for c in candidates if stem in Path(c["path"]).name]
+        pattern = re.compile(rf"(?:^|[_.-]){re.escape(stem)}(?:[_.-]|$)")
+        loose = [c for c in candidates if pattern.search(Path(c["path"]).name)]
         if loose:
             return loose
-    return candidates
+    return candidates if fallback else []
 
 
 def _group_has_mlflow(group: pd.DataFrame) -> bool:
@@ -1279,7 +1277,11 @@ def _view_logs(df: pd.DataFrame):
         candidates = _prefer_log_candidates(
             candidates,
             [f"cell_c{concurrency}.log", f"saturation_c{concurrency}.log"],
+            fallback=False,
         )
+        if not candidates:
+            st.warning(f"No bench log found for c{concurrency}.")
+            return
 
     if not candidates:
         st.warning("Log not available for this deployment.")
@@ -1301,6 +1303,7 @@ def _view_logs(df: pd.DataFrame):
                     S3_LOGS_BUCKET,
                     S3_REGION,
                 )
+                result["error"] = None
                 break
             except Exception as exc:
                 result["error"] = str(exc)
@@ -1377,12 +1380,15 @@ def _performance_plots(df: pd.DataFrame):
             if str(value).strip()
         }
     mode_key = "omni_perf_streaming"
-    preferred_streaming = st.session_state.get(mode_key, True)
-    streaming_param = _query_first("omni_streaming")
-    if streaming_param in ("0", "false", "off"):
-        preferred_streaming = False
-    elif streaming_param in ("1", "true", "on"):
+    if mode_key not in st.session_state:
         preferred_streaming = True
+        streaming_param = _query_first("omni_streaming")
+        if streaming_param in ("0", "false", "off"):
+            preferred_streaming = False
+        elif streaming_param in ("1", "true", "on"):
+            preferred_streaming = True
+        st.session_state[mode_key] = preferred_streaming
+    preferred_streaming = st.session_state.get(mode_key, True)
     selected_mode, toggle_default = _resolve_benchmark_mode(
         mode_values, preferred_streaming
     )
@@ -2028,7 +2034,7 @@ def _default_compare_statistic(
     base_df: pd.DataFrame,
     comparison_df: pd.DataFrame,
     statistics: list,
-) -> str | None:
+) -> Optional[str]:
     if not statistics:
         return None
     tasks = set(base_df["task_type"].dropna().astype(str))
@@ -2066,7 +2072,7 @@ def _aggregate_delta(detail: pd.DataFrame) -> float:
 def _model_comparison_summary(
     base_df: pd.DataFrame,
     comparison_df: pd.DataFrame,
-    statistic: str | None,
+    statistic: Optional[str],
 ) -> pd.DataFrame:
     core_group_keys = [
         "model",
@@ -2074,6 +2080,7 @@ def _model_comparison_summary(
         "load_generator",
         "tp",
         "accelerator",
+        "recipe",
     ]
     metric_columns = []
     for family in COMPARE_SUMMARY_FAMILIES:
@@ -2138,6 +2145,8 @@ def _model_comparison_summary(
             row["Load generator"] = meta["load_generator"]
         if "accelerator" in meta:
             row["GPU"] = meta["accelerator"]
+        if "recipe" in meta:
+            row["Recipe"] = meta["recipe"]
         for header, _, _ in metric_columns:
             row[header] = cells.get((group, header), "⚪ N/A")
         rows.append(row)

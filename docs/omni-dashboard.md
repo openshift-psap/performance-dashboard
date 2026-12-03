@@ -75,7 +75,7 @@ export S3_LOGS_BUCKET='<bucket>'      # optional, for View Logs
 export S3_LOGS_PREFIX='logs/'         # optional
 ```
 
-The CSV is cached for 5 minutes. AWS credentials come from the environment or the instance role.
+The CSV is cached for 5 minutes. AWS credentials use the standard provider chain (environment variables, shared config, or instance role). Set `S3_ANONYMOUS=true` only for a public bucket.
 
 Observability links (optional; no URLs are committed):
 

@@ -20,6 +20,7 @@ __pycache__/
 !datasets/omni/*.json
 # Populated local dataset contains deployment/MLflow IDs; keep it out of git.
 datasets/omni/consolidated_dashboard_omni.csv
+datasets/omni/consolidated_dashboard_omni.csv.*
 vllm-cpu-perf-eval/
 
 # Ignore large original dataset files in datasets/ (pkl, parquet, npy)

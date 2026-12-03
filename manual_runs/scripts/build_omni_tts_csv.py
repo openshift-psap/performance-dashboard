@@ -225,14 +225,23 @@ def load_mlflow_index(path):
     runs = data.get("runs", []) if isinstance(data, dict) else data
     by_name = {}
     by_uuid_concurrency = {}
+
+    def _pairs(value):
+        if isinstance(value, dict):
+            return value
+        if isinstance(value, list):
+            return {
+                item.get("key"): item.get("value")
+                for item in value
+                if isinstance(item, dict)
+            }
+        return {}
+
     for run in runs or []:
         info = run.get("info") or {}
         run_data = run.get("data") or {}
-        tags = {tag.get("key"): tag.get("value") for tag in run_data.get("tags") or []}
-        params = {
-            param.get("key"): param.get("value")
-            for param in run_data.get("params") or []
-        }
+        tags = _pairs(run_data.get("tags"))
+        params = _pairs(run_data.get("params"))
         run_id = as_text(info.get("run_id"))
         if not run_id:
             continue
@@ -1008,6 +1017,10 @@ def main(argv):
     base_rows = build_36(recipe_root, header)
     athena_rows = build_athena(recipe_root, header, mlflow_index)
     rows = legacy_rows + base_rows + athena_rows
+    if not rows:
+        raise SystemExit(
+            f"No benchmark rows found under {recipe_root}. Check --recipe-root."
+        )
 
     for row in rows:
         if "Voxtral" in row.get("model", "") or "OmniVoice" in row.get("model", ""):
@@ -1015,15 +1028,27 @@ def main(argv):
                 "Out-of-scope model leaked into output: {}".format(row.get("model"))
             )
 
-    seen = set()
-    duplicates = []
+    seen = {}
+    resolved_collisions = 0
     for row in rows:
         key = row.get("run_key", "")
         if key in seen:
-            duplicates.append(key)
-        seen.add(key)
-    if duplicates:
-        raise SystemExit(f"Duplicate run_key values: {sorted(set(duplicates))}")
+            suffix = "__".join(
+                value
+                for value in (
+                    slug(row.get("deployment_uuid")),
+                    slug(row.get("response_format")),
+                    slug(row.get("run_name")),
+                )
+                if value
+            )
+            candidate = f"{key}__{suffix}" if suffix else key
+            if candidate in seen:
+                raise SystemExit(f"Duplicate run_key values: {key} and {candidate}")
+            row["run_key"] = candidate
+            key = candidate
+            resolved_collisions += 1
+        seen[key] = row
 
     missing_required = []
     for row in rows:
@@ -1052,7 +1077,7 @@ def main(argv):
     print(f"3.6 Athena rows:  {len(athena_rows)}")
     print(f"total rows:       {len(rows)}")
     print(f"columns:          {len(header)}")
-    print(f"duplicate run_key:{len(duplicates)}")
+    print(f"resolved run_key collisions:{resolved_collisions}")
     print(f"written:          {output_path}")
     return 0
 

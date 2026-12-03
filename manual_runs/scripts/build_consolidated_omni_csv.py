@@ -10,7 +10,7 @@ Usage:
     --metadata-json datasets/omni/consolidated_dashboard_omni_metadata.example.json \
     --omni-json path/to/omni-json/ \
     --legacy-csv path/to/legacy-benchmark_results.csv \
-    --output datasets/omni/consolidated_dashboard_omni.csv
+    --output datasets/omni/consolidated_dashboard_omni_legacy.csv
 
 Future metrics go in `extra_json` until promoted to a first-class column.
 """
@@ -714,7 +714,9 @@ def build_asr_row(r, path, metadata):
     row["mlflow_experiment_id"] = pick(r, ASR_ALIASES["mlflow_experiment_id"])
     row["quality_metric"] = "wer"
     row["quality_value"] = fnum(wer)
-    row["run_name"] = f"asr-{model}-{row['dataset']}-{row['language']}"
+    suffix = row["mlflow_run_id"] or row["timestamp_utc"] or f"wer-{row['wer']}"
+    suffix = re.sub(r"[^A-Za-z0-9_.:-]+", "-", str(suffix)).strip("-")
+    row["run_name"] = f"asr-{model}-{row['dataset']}-{row['language']}-{suffix}"
     row["benchmark_run_id"] = row["run_name"]
     row["notes"] = defaults.get("notes", "Imported from ASR results")
     row["extra_json"] = jdump(
@@ -767,7 +769,9 @@ def main():
     ap.add_argument(
         "--metadata-json", default="", help="Metadata defaults/pattern overrides"
     )
-    ap.add_argument("--output", default="datasets/omni/consolidated_dashboard_omni.csv")
+    ap.add_argument(
+        "--output", default="datasets/omni/consolidated_dashboard_omni_legacy.csv"
+    )
     ap.add_argument(
         "--template", default="datasets/omni/consolidated_dashboard_omni_template.csv"
     )
@@ -807,13 +811,19 @@ def main():
             if path.lower().endswith(".csv"):
                 with open(path, newline="") as f:
                     for r in csv.DictReader(f):
-                        rows.append(build_asr_row(r, path, metadata))
+                        try:
+                            rows.append(build_asr_row(r, path, metadata))
+                        except Exception as exc:
+                            errors.append(f"{path}: {exc}")
             else:
                 with open(path) as f:
                     data = json.load(f)
                 records = data if isinstance(data, list) else [data]
                 for r in records:
-                    rows.append(build_asr_row(r, path, metadata))
+                    try:
+                        rows.append(build_asr_row(r, path, metadata))
+                    except Exception as exc:
+                        errors.append(f"{path}: {exc}")
         except Exception as exc:
             errors.append(f"{path}: {exc}")
 
@@ -848,6 +858,17 @@ def main():
 
     deduped.sort(key=sort_key)
 
+    required_blank = Counter()
+    for row in deduped:
+        required = ["model", "task_type", "benchmark_tool", "load_generator"]
+        if row.get("task_type") != "asr_transcription":
+            required.append("concurrency")
+        for col in required:
+            if not row.get(col):
+                required_blank[col] += 1
+    if args.strict and required_blank:
+        raise SystemExit(2)
+
     for path in (args.output, args.template):
         parent = os.path.dirname(path)
         if parent:
@@ -864,14 +885,6 @@ def main():
             f, fieldnames=CANONICAL_COLUMNS, lineterminator="\n"
         ).writeheader()
 
-    required_blank = Counter()
-    for row in deduped:
-        required = ["model", "task_type", "benchmark_tool", "load_generator"]
-        if row.get("task_type") != "asr_transcription":
-            required.append("concurrency")
-        for col in required:
-            if not row.get(col):
-                required_blank[col] += 1
     summary = {
         "rows": len(deduped),
         "by_modality": dict(Counter(r.get("modality", "") for r in deduped)),
@@ -883,8 +896,6 @@ def main():
         "template": args.template,
     }
     print(json.dumps(summary, indent=2))
-    if args.strict and required_blank:
-        raise SystemExit(2)
 
 
 if __name__ == "__main__":
