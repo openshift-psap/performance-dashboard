@@ -5,7 +5,6 @@ reset downstream selections such as Model back to "all", which looked
 like the filter was being ignored.
 """
 
-import sys
 from pathlib import Path
 
 import pytest
