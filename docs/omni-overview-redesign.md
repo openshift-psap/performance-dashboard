@@ -132,12 +132,12 @@ Phasing:
 Every summary section must deep-link into the real view. The filter-persistence
 work adds `omni_*` query params, which makes these links possible:
 
-| Destination | Query params |
-|---|---|
+| Destination       | Query params                                                                                                            |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | Performance Plots | `section=📊 Performance Plots`, `omni_models`, `omni_versions`, `omni_tasks`, `omni_datasets`, optional `omni_tp_sizes` |
-| Compare Versions | `section=⚖️ Compare Versions`, `cv_base`, `cv_comp`, `cv_tasks`, `cv_loadgen`, `cv_models`, `cv_stat` |
-| Filtered Data | `section=📄 Filtered Data`, the same `omni_*` filters |
-| View Logs | `section=📋 View Logs`, `omni_models`, `omni_versions` |
+| Compare Versions  | `section=⚖️ Compare Versions`, `cv_base`, `cv_comp`, `cv_tasks`, `cv_loadgen`, `cv_models`, `cv_stat`                   |
+| Filtered Data     | `section=📄 Filtered Data`, the same `omni_*` filters                                                                   |
+| View Logs         | `section=📋 View Logs`, `omni_models`, `omni_versions`                                                                  |
 
 Implementation options:
 

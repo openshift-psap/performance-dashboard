@@ -46,28 +46,28 @@ Status: **draft checkpoint** — no final UX decisions below are implemented exc
 
 ## What is left out when cloning RHAIIS for Omni
 
-| RHAIIS feature | Why it is left out / status |
-|---|---|
-| Left-panel navigation sections | Omni currently uses the left panel for filters; needs a decision (Q1). |
-| ISL/OSL profile filter | TTS/ASR rows do not carry prompt/output token lengths; text rows could. |
-| TP filter | Schema has `tp`, but the current Omni sample only has TP=1. |
-| Release-pair / upstream-parity overview | Omni has no release-pair model yet. |
-| Competitive analysis / regression heatmap / release health | Text/LLM-specific. |
-| Cost analysis / energy computation | Could map later; no cost model for audio/ASR yet. |
-| IntelliConfig / Pareto / runtime server configs | RHAIIS deployment-config tooling; not part of the first Omni pass. |
-| View Logs | Implemented for Omni: MLflow artifacts, local log directory, or S3 by deployment UUID. |
-| Token-only metrics as primary axes | TTS uses audio TTFP/RTF/underrun; ASR uses WER/RTFx. |
+| RHAIIS feature                                             | Why it is left out / status                                                            |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Left-panel navigation sections                             | Omni currently uses the left panel for filters; needs a decision (Q1).                 |
+| ISL/OSL profile filter                                     | TTS/ASR rows do not carry prompt/output token lengths; text rows could.                |
+| TP filter                                                  | Schema has `tp`, but the current Omni sample only has TP=1.                            |
+| Release-pair / upstream-parity overview                    | Omni has no release-pair model yet.                                                    |
+| Competitive analysis / regression heatmap / release health | Text/LLM-specific.                                                                     |
+| Cost analysis / energy computation                         | Could map later; no cost model for audio/ASR yet.                                      |
+| IntelliConfig / Pareto / runtime server configs            | RHAIIS deployment-config tooling; not part of the first Omni pass.                     |
+| View Logs                                                  | Implemented for Omni: MLflow artifacts, local log directory, or S3 by deployment UUID. |
+| Token-only metrics as primary axes                         | TTS uses audio TTFP/RTF/underrun; ASR uses WER/RTFx.                                   |
 
 ## What is added on the Omni side
 
-| Omni feature | Why |
-|---|---|
-| Modality / input→output filter | TTS is text→audio; ASR is audio→text; text is text→text. |
-| Task type filter | `voice_clone`, `default_voice`, `voice_design`, `asr_transcription`, `text_to_text`. |
-| Load-generator filter | GuideLLM, `vllm-omni-bench-serve`, offline accuracy runs. |
-| Speech-out metrics | audio TTFP, RTF, duration, underrun, audio throughput, continuity. |
-| ASR metrics | WER, WER CI, RTFx, transcription throughput, input audio duration, normalization. |
-| Sparse metric handling | Text, speech-out, and ASR columns are intentionally blank when not applicable. |
+| Omni feature                   | Why                                                                                  |
+| ------------------------------ | ------------------------------------------------------------------------------------ |
+| Modality / input→output filter | TTS is text→audio; ASR is audio→text; text is text→text.                             |
+| Task type filter               | `voice_clone`, `default_voice`, `voice_design`, `asr_transcription`, `text_to_text`. |
+| Load-generator filter          | GuideLLM, `vllm-omni-bench-serve`, offline accuracy runs.                            |
+| Speech-out metrics             | audio TTFP, RTF, duration, underrun, audio throughput, continuity.                   |
+| ASR metrics                    | WER, WER CI, RTFx, transcription throughput, input audio duration, normalization.    |
+| Sparse metric handling         | Text, speech-out, and ASR columns are intentionally blank when not applicable.       |
 
 ## Proposed Option 2: RHAIIS-like filter order + auto-fill
 
@@ -112,27 +112,27 @@ Auto-fill rule:
 
 ## Test log
 
-| Test | Result |
-|---|---|
-| WebBridge: switch RHAIIS → Omni | Both views render; view selector shows five dashboards. |
-| WebBridge: RHAIIS Performance Plots | Numbered filters found; chart and Filtered Data for Plot Lines section present. |
-| WebBridge: Omni sidebar | Found Modality, Task type, Load generator, Model, Runtime version, Accelerator, Concurrency. |
-| WebBridge: Omni tabs (pre-Checkpoint 4) | Six tabs present; 16 Plotly charts across tabs. |
-| Omni offline row display | HF ASR row now shows `offline`, not the HF scorer as a load generator. |
-| Auto-fill model filter | **Implemented** — TTS/ASR/text paths tested. |
-| Omni graph click → filtered data | **Implemented** — point/box/lasso line selection and ASR bar selection tested. |
-| RHAIIS graph click behavior | Code path uses point/box/lasso selection and a plot-line comparison table. |
+| Test                                    | Result                                                                                       |
+| --------------------------------------- | -------------------------------------------------------------------------------------------- |
+| WebBridge: switch RHAIIS → Omni         | Both views render; view selector shows five dashboards.                                      |
+| WebBridge: RHAIIS Performance Plots     | Numbered filters found; chart and Filtered Data for Plot Lines section present.              |
+| WebBridge: Omni sidebar                 | Found Modality, Task type, Load generator, Model, Runtime version, Accelerator, Concurrency. |
+| WebBridge: Omni tabs (pre-Checkpoint 4) | Six tabs present; 16 Plotly charts across tabs.                                              |
+| Omni offline row display                | HF ASR row now shows `offline`, not the HF scorer as a load generator.                       |
+| Auto-fill model filter                  | **Implemented** — TTS/ASR/text paths tested.                                                 |
+| Omni graph click → filtered data        | **Implemented** — point/box/lasso line selection and ASR bar selection tested.               |
+| RHAIIS graph click behavior             | Code path uses point/box/lasso selection and a plot-line comparison table.                   |
 
 ## Open questions
 
 1. ~~**Left panel:** keep the RHAIIS navigation in Omni and move filters into main content, or keep filter-only sidebar?~~ **Closed — keep the RHAIIS navigation; filters moved into main content.**
-2. **Pages:** which RHAIIS pages should Omni clone — Overview, Performance Plots, Compare Versions, Performance Trends, Model Comparison, Filtered Data? Which can be left out for now? *Implemented so far: Overview, Performance Plots, Compare Versions, View Logs, Filtered Data.*
+2. **Pages:** which RHAIIS pages should Omni clone — Overview, Performance Plots, Compare Versions, Performance Trends, Model Comparison, Filtered Data? Which can be left out for now? _Implemented so far: Overview, Performance Plots, Compare Versions, View Logs, Filtered Data._
 3. **Filter order:** is the current order (Accelerator → Task → Dataset → Version → Load gen → Model → TP) correct?
 4. **Auto-fill semantics:** auto-select all available models, or only narrow the options and let the user choose?
 5. **Modality vs Input/Output:** replace `Modality` with the input→output pair, or keep both?
 6. **TP:** include TP in the Omni UI? Current data is all TP=1.
 7. **Version label:** show product `runtime_version` (`3.6 GA`, `3.6-fast2`) or component versions (`vllm`, `vllm-omni`) in the main filter?
-8. **Graph selection:** should clicking add plot lines like RHAIIS, filter the whole dashboard, or just open a filtered table? *Currently matches RHAIIS: click/box/lasso adds plot lines.*
+8. **Graph selection:** should clicking add plot lines like RHAIIS, filter the whole dashboard, or just open a filtered table? _Currently matches RHAIIS: click/box/lasso adds plot lines._
 9. ~~**Filtered data:** one global section or per-chart “Filtered Data for Plot Lines” sections?~~ **Closed — per-chart section on Performance Plots plus the global Filtered Data page.**
 10. **Offline ASR:** should offline rows appear in concurrency/throughput charts with `n/a`, or only in the ASR quality tab?
 11. **Locale:** drop `locale` and use `language` for TTS/ASR, or keep both?
@@ -172,16 +172,16 @@ Implemented in `omni_dashboard.py`:
 
 WebBridge/Playwright test results:
 
-| Test | Result |
-|---|---|
-| TTS `text → audio` auto-fill | Passed — task `voice_clone`, load generator `vllm-omni-bench-serve`, model `example/tts-1b` only. |
-| TTS point click | Passed — selected c=1 point and rendered the filtered-data table. |
-| ASR `audio → text` auto-fill | Passed — task `asr_transcription`, load generators `guidellm`/`offline`, model `example/asr-2b` only. |
-| ASR bar click | Passed — bar selection rendered the filtered-data section. |
-| Text `text → text` auto-fill | Passed — model `example/llm-8b` only. |
-| Text point click | Passed — selected a TTFT point and rendered the filtered-data section. |
-| RHAIIS Performance Plots comparison | Passed — numbered filters and plot-line filtered-data behavior confirmed. |
-| Left-panel navigation parity | **Fixed** — RHAIIS navigation restored; Omni filters moved to main content. |
+| Test                                | Result                                                                                                |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| TTS `text → audio` auto-fill        | Passed — task `voice_clone`, load generator `vllm-omni-bench-serve`, model `example/tts-1b` only.     |
+| TTS point click                     | Passed — selected c=1 point and rendered the filtered-data table.                                     |
+| ASR `audio → text` auto-fill        | Passed — task `asr_transcription`, load generators `guidellm`/`offline`, model `example/asr-2b` only. |
+| ASR bar click                       | Passed — bar selection rendered the filtered-data section.                                            |
+| Text `text → text` auto-fill        | Passed — model `example/llm-8b` only.                                                                 |
+| Text point click                    | Passed — selected a TTFT point and rendered the filtered-data section.                                |
+| RHAIIS Performance Plots comparison | Passed — numbered filters and plot-line filtered-data behavior confirmed.                             |
+| Left-panel navigation parity        | **Fixed** — RHAIIS navigation restored; Omni filters moved to main content.                           |
 
 Still open: Q2/Q3 (page scope and graph-selection semantics), TP/version labeling, offline ASR chart treatment, and `locale` vs `language`.
 

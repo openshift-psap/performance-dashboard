@@ -262,6 +262,7 @@ PERCENTILE_SETS = {
 
 
 def sget(d, *keys, default=""):
+    """Return the first non-empty value for a set of keys."""
     for k in keys:
         v = d.get(k)
         if v is not None and v != "":
@@ -270,6 +271,7 @@ def sget(d, *keys, default=""):
 
 
 def fnum(v):
+    """Format a value for CSV output."""
     if v is None or v == "":
         return ""
     if isinstance(v, bool):
@@ -280,12 +282,14 @@ def fnum(v):
 
 
 def jdump(v):
+    """Serialize a value as compact JSON, or an empty string."""
     if v is None or v == "" or v == {} or v == []:
         return ""
     return json.dumps(v, sort_keys=True, separators=(",", ":"), default=str)
 
 
 def parse_timestamp(value, fallback_path):
+    """Normalize a timestamp or use the file mtime."""
     if value:
         value = str(value)
         for fmt in (
@@ -308,10 +312,12 @@ def parse_timestamp(value, fallback_path):
 
 
 def relpath(path):
+    """Return a repository-relative path."""
     return os.path.relpath(os.path.abspath(path), os.getcwd()).replace(os.sep, "/")
 
 
 def load_metadata(path):
+    """Load converter metadata from JSON."""
     if not path:
         return {}
     with open(path) as f:
@@ -319,6 +325,7 @@ def load_metadata(path):
 
 
 def match_meta(metadata, rel):
+    """Merge defaults with the first matching pattern."""
     meta = dict(metadata.get("defaults", {}))
     pattern_meta = {}
     for pattern in metadata.get("patterns", []):
@@ -344,6 +351,7 @@ def match_meta(metadata, rel):
 
 
 def apply_meta(row, meta, source, concurrency, stem):
+    """Fill blank row fields from metadata."""
     for k, v in meta.items():
         if k.startswith("_") or k in (
             "run_name_template",
@@ -371,6 +379,7 @@ def apply_meta(row, meta, source, concurrency, stem):
 
 
 def map_stats(row, prefix, source, src_prefix):
+    """Copy a metric's statistics from the source record."""
     for stat in STATS:
         v = source.get(f"{stat}_{src_prefix}")
         col = f"{prefix}_{stat}"
@@ -379,6 +388,7 @@ def map_stats(row, prefix, source, src_prefix):
 
 
 def continuity_rate(meta, stem):
+    """Extract the last streaming continuity rate from a log."""
     log_dir = meta.get("bench_log_dir", "")
     if not log_dir:
         return ""
@@ -386,7 +396,8 @@ def continuity_rate(meta, stem):
     if not os.path.isfile(path):
         return ""
     try:
-        text = open(path, errors="replace").read()
+        with open(path, errors="replace") as handle:
+            text = handle.read()
     except OSError:
         return ""
     matches = re.findall(r"Streaming continuity OK rate:\s*([0-9.]+)%", text)
@@ -396,6 +407,7 @@ def continuity_rate(meta, stem):
 
 
 def build_omni_row(path, metadata):
+    """Build a canonical row from a vLLM-Omni bench JSON."""
     stem = os.path.splitext(os.path.basename(path))[0]
     rel = relpath(path)
     meta = match_meta(metadata, rel)
@@ -411,7 +423,7 @@ def build_omni_row(path, metadata):
     if not model or conc_int == "":
         raise ValueError(f"{rel}: missing model_id or max_concurrency")
 
-    row = {c: "" for c in CANONICAL_COLUMNS}
+    row = dict.fromkeys(CANONICAL_COLUMNS, "")
     row["schema_version"] = meta.get("schema_version", SCHEMA_VERSION)
     row["source_format"] = meta.get("source_format", "vllm-omni-bench-json")
     row["source_file"] = rel
@@ -504,13 +516,15 @@ def build_omni_row(path, metadata):
 
 
 def normalize_task(task):
+    """Normalize legacy task names."""
     task = (task or "").strip().lower()
     return {"custom_voice": "default_voice"}.get(task, task)
 
 
 def build_legacy_row(r, path, metadata):
+    """Build a canonical row from the 3.5 CSV."""
     defaults = metadata.get("legacy_defaults", {})
-    row = {c: "" for c in CANONICAL_COLUMNS}
+    row = dict.fromkeys(CANONICAL_COLUMNS, "")
     row.update({k: v for k, v in defaults.items() if k in row})
     row["schema_version"] = defaults.get("schema_version", SCHEMA_VERSION)
     row["source_format"] = "legacy-3.5-csv"
@@ -636,6 +650,7 @@ ASR_ALIASES = {
 
 
 def pick(row, aliases):
+    """Return the first non-empty value from aliases."""
     for key in aliases:
         if key in row and row[key] not in (None, ""):
             return row[key]
@@ -643,12 +658,13 @@ def pick(row, aliases):
 
 
 def build_asr_row(r, path, metadata):
+    """Build a canonical row from ASR results."""
     defaults = metadata.get("asr_defaults", {})
     model = pick(r, ASR_ALIASES["model"])
     wer = pick(r, ASR_ALIASES["wer"])
     if not model or wer == "":
         raise ValueError(f"{relpath(path)}: ASR row missing model or wer")
-    row = {c: "" for c in CANONICAL_COLUMNS}
+    row = dict.fromkeys(CANONICAL_COLUMNS, "")
     row.update({k: v for k, v in defaults.items() if k in row})
     row["schema_version"] = defaults.get("schema_version", SCHEMA_VERSION)
     row["source_format"] = "asr-csv"
@@ -708,6 +724,7 @@ def build_asr_row(r, path, metadata):
 
 
 def expand_inputs(paths, include_calibration):
+    """Expand file, directory, and glob inputs."""
     files = []
     for path in paths:
         if os.path.isdir(path):
@@ -722,12 +739,14 @@ def expand_inputs(paths, include_calibration):
 
 
 def csv_value(v):
+    """Normalize a value for CSV output."""
     if isinstance(v, bool):
         return "true" if v else "false"
     return "" if v is None else v
 
 
 def main():
+    """Build the consolidated CSV and print a summary."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
         "--omni-json",

@@ -7,7 +7,7 @@ The Omni dashboard is a separate view in the performance dashboard for benchmark
 - **Text**: TTFT, TPOT, ITL, E2EL, token throughput
 - **Future modalities**: image/video/omni rows can be added without changing the dashboard
 
-The dashboard is a *view* over the same metrics pipeline. It does not change collection or any other dashboard.
+The dashboard is a _view_ over the same metrics pipeline. It does not change collection or any other dashboard.
 
 ## Schema size and endpoint coverage — research memo (2026-12-02)
 
@@ -26,13 +26,13 @@ Short answers: one table with an endpoint dimension is enough — a separate aud
 
 The vLLM-Omni bench client registers several OpenAI-compatible backends. For the Seed-TTS datasets, the client explicitly accepts these backend families and rejects others:
 
-| Endpoint | Bench backend | Used for | Metrics populated | Metrics absent |
-|---|---|---|---|---|
-| `POST /v1/audio/speech` | `openai-audio-speech` | TTS | Audio TTFP, RTF, duration, underrun, frames, audio throughput, E2EL | TTFT/TPOT/ITL, output tokens (always 0) |
-| `POST /v1/chat/completions` | `openai-chat-omni` | TTS / omni chat | Text TTFT, TPOT, ITL, output tokens, token throughput **and** audio TTFP, RTF, duration | — (both families populate) |
-| `WS /v1/realtime` | `openai-realtime-duplex`, `openai-realtime-tts`, `openai-realtime-chat` | Streaming conversation / realtime TTS | Per-response duplex TTFT/TTFP, client TTFT/TTFP, client RTF, busy RTF, stall ratio, stream TTFP/RTF, session and turn counts | One-shot request latency in the same sense |
-| `POST /v1/audio/transcriptions` | ASR harness | Speech-in / transcription | WER, WER CI, RTFx, transcription throughput, input audio duration | Audio-output metrics |
-| `POST /v1/completions`, `POST /v1/chat/completions` (text only) | `openai`, `openai-chat` | Text → text | TTFT, TPOT, ITL, token throughput | Audio metrics. This is RHAIIS scope, not Omni scope. |
+| Endpoint                                                        | Bench backend                                                           | Used for                              | Metrics populated                                                                                                            | Metrics absent                                       |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `POST /v1/audio/speech`                                         | `openai-audio-speech`                                                   | TTS                                   | Audio TTFP, RTF, duration, underrun, frames, audio throughput, E2EL                                                          | TTFT/TPOT/ITL, output tokens (always 0)              |
+| `POST /v1/chat/completions`                                     | `openai-chat-omni`                                                      | TTS / omni chat                       | Text TTFT, TPOT, ITL, output tokens, token throughput **and** audio TTFP, RTF, duration                                      | — (both families populate)                           |
+| `WS /v1/realtime`                                               | `openai-realtime-duplex`, `openai-realtime-tts`, `openai-realtime-chat` | Streaming conversation / realtime TTS | Per-response duplex TTFT/TTFP, client TTFT/TTFP, client RTF, busy RTF, stall ratio, stream TTFP/RTF, session and turn counts | One-shot request latency in the same sense           |
+| `POST /v1/audio/transcriptions`                                 | ASR harness                                                             | Speech-in / transcription             | WER, WER CI, RTFx, transcription throughput, input audio duration                                                            | Audio-output metrics                                 |
+| `POST /v1/completions`, `POST /v1/chat/completions` (text only) | `openai`, `openai-chat`                                                 | Text → text                           | TTFT, TPOT, ITL, token throughput                                                                                            | Audio metrics. This is RHAIIS scope, not Omni scope. |
 
 The important consequence: **the endpoint does not decide the schema; the output modality does.** A chat-completions TTS run produces both text and audio metrics in the same result JSON. An audio-speech run produces only audio metrics. A separate CSV per endpoint would duplicate identity columns and make cross-endpoint comparison harder.
 
@@ -57,27 +57,27 @@ RHAIIS `consolidated_dashboard.csv` has **56 columns**: 27 identity/workload col
 
 The Omni consolidated CSV has **165 columns**:
 
-| Group | Columns | Contents |
-|---|---:|---|
-| Core identity/config/workload | 60 | model, runtime, image, deployment UUID, MLflow IDs, dataset, concurrency, task, provenance |
-| Text metrics | 43 | token counts, TTFT/TPOT/ITL/E2EL, token throughput |
-| Speech-out metrics | 33 | audio TTFP/RTF/duration/underrun/throughput/continuity |
-| ASR metrics | 8 | WER, WER CI, RTFx, transcription throughput |
-| Stage/system | 16 | stage TTFT/gen-time, transfer, GPU |
-| Extra | 5 | quality, extra_json, notes, source_file |
+| Group                         | Columns | Contents                                                                                   |
+| ----------------------------- | ------: | ------------------------------------------------------------------------------------------ |
+| Core identity/config/workload |      60 | model, runtime, image, deployment UUID, MLflow IDs, dataset, concurrency, task, provenance |
+| Text metrics                  |      43 | token counts, TTFT/TPOT/ITL/E2EL, token throughput                                         |
+| Speech-out metrics            |      33 | audio TTFP/RTF/duration/underrun/throughput/continuity                                     |
+| ASR metrics                   |       8 | WER, WER CI, RTFx, transcription throughput                                                |
+| Stage/system                  |      16 | stage TTFT/gen-time, transfer, GPU                                                         |
+| Extra                         |       5 | quality, extra_json, notes, source_file                                                    |
 
 Most of the width is percentile columns. Each metric stores 5–11 statistics:
 
-| Metric family | Statistic columns |
-|---|---:|
-| `ttft_ms_*` | 9 |
-| `tpot_ms_*` | 6 |
-| `itl_ms_*` | 6 |
-| `e2el_ms_*` | 11 |
-| `audio_ttfp_ms_*` | 9 |
-| `audio_rtf_*` | 9 |
-| `audio_duration_s_*` | 5 |
-| `audio_underrun_s_*` | 5 |
+| Metric family        | Statistic columns |
+| -------------------- | ----------------: |
+| `ttft_ms_*`          |                 9 |
+| `tpot_ms_*`          |                 6 |
+| `itl_ms_*`           |                 6 |
+| `e2el_ms_*`          |                11 |
+| `audio_ttfp_ms_*`    |                 9 |
+| `audio_rtf_*`        |                 9 |
+| `audio_duration_s_*` |                 5 |
+| `audio_underrun_s_*` |                 5 |
 
 The table is sparse by design: a TTS row fills roughly 40 of 165 columns, a text row fills a different ~45, and an offline ASR row fills ~10. RHAIIS does not have this problem because it only carries text metrics.
 
@@ -101,12 +101,12 @@ The 46-column split below remains the future target.
 
 Proposed file set:
 
-| File | Columns | Purpose |
-|---|---:|---|
-| `omni_runs.csv` | **46** | One row per benchmark point. Identity (7) + model/runtime (6) + protocol (11) + workload (7) + outcome (8) + stage (6) + notes (1). Used by filters, charts, and Filtered Data. |
-| `omni_audio_output.csv` | **22 core / 30 with coverage** | `run_key` + audio-output metrics. 22 core, or 30 including the 8 coverage/format fields. |
-| `omni_text_output.csv` | **34** | `run_key` + text-output metrics: sample counts (3), token counts (8), TTFT/TPOT/ITL (12), token throughput (2), ASR quality (8), join key (1). Offline ASR fills only the WER/RTFx block; online ASR and chat-completions TTS also fill the token/latency block. |
-| `omni_run_config.csv` | **20** | 1 join key + 19 provenance/config fields. Loaded only by View Logs and Runtime Server Configs, not by Filtered Data. |
+| File                    |                        Columns | Purpose                                                                                                                                                                                                                                                          |
+| ----------------------- | -----------------------------: | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `omni_runs.csv`         |                         **46** | One row per benchmark point. Identity (7) + model/runtime (6) + protocol (11) + workload (7) + outcome (8) + stage (6) + notes (1). Used by filters, charts, and Filtered Data.                                                                                  |
+| `omni_audio_output.csv` | **22 core / 30 with coverage** | `run_key` + audio-output metrics. 22 core, or 30 including the 8 coverage/format fields.                                                                                                                                                                         |
+| `omni_text_output.csv`  |                         **34** | `run_key` + text-output metrics: sample counts (3), token counts (8), TTFT/TPOT/ITL (12), token throughput (2), ASR quality (8), join key (1). Offline ASR fills only the WER/RTFx block; online ASR and chat-completions TTS also fill the token/latency block. |
+| `omni_run_config.csv`   |                         **20** | 1 join key + 19 provenance/config fields. Loaded only by View Logs and Runtime Server Configs, not by Filtered Data.                                                                                                                                             |
 
 Column math: 46 runs + 30 audio + 34 text + 20 config = **130 columns total**, but no single view loads all four. A TTS view loads 46 + 30 + 20 = 96; an ASR view loads 46 + 34 + 20 = 100; Filtered Data loads runs + one metric file only (76 or 80).
 
@@ -253,20 +253,20 @@ The full column set stays available behind a “show all columns” toggle and t
 
 ## Data sources
 
-| Mode | Location |
-|---|---|
-| Local | `datasets/omni/consolidated_dashboard_omni.csv` |
-| S3 | `s3://$S3_BUCKET/$S3_KEY_OMNI` (default key: `consolidated_dashboard_omni.csv`) |
+| Mode  | Location                                                                        |
+| ----- | ------------------------------------------------------------------------------- |
+| Local | `datasets/omni/consolidated_dashboard_omni.csv`                                 |
+| S3    | `s3://$S3_BUCKET/$S3_KEY_OMNI` (default key: `consolidated_dashboard_omni.csv`) |
 
 Included in the repo:
 
-| File | Purpose |
-|---|---|
-| `datasets/omni/consolidated_dashboard_omni_template.csv` | Header-only 165-column template |
-| `datasets/omni/consolidated_dashboard_omni_sample.csv` | Sanitized TTS, ASR (HF harness), audio-to-text (GuideLLM), and text example rows |
-| `datasets/omni/consolidated_dashboard_omni_dummy_stt.csv` | 8 sanitized ASR/STT test rows across two versions (GuideLLM c1/c8/c32 plus offline WER) |
-| `datasets/omni/logs/dummy-stt-*.log` | Matching sanitized STT server logs for View Logs |
-| `datasets/omni/consolidated_dashboard_omni_metadata.example.json` | Example defaults for the converter |
+| File                                                              | Purpose                                                                                 |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `datasets/omni/consolidated_dashboard_omni_template.csv`          | Header-only 165-column template                                                         |
+| `datasets/omni/consolidated_dashboard_omni_sample.csv`            | Sanitized TTS, ASR (HF harness), audio-to-text (GuideLLM), and text example rows        |
+| `datasets/omni/consolidated_dashboard_omni_dummy_stt.csv`         | 8 sanitized ASR/STT test rows across two versions (GuideLLM c1/c8/c32 plus offline WER) |
+| `datasets/omni/logs/dummy-stt-*.log`                              | Matching sanitized STT server logs for View Logs                                        |
+| `datasets/omni/consolidated_dashboard_omni_metadata.example.json` | Example defaults for the converter                                                      |
 
 The sample uses only `example/...` models and `demo` metadata. Do not commit production hostnames, deployment IDs, MLflow IDs, private image digests, or credentials.
 
@@ -312,11 +312,11 @@ Online TTS/text rows must also have `concurrency`. Offline ASR rows may leave `c
 
 `benchmark_tool` is the exact CLI/tool; `load_generator` is the dashboard-facing family:
 
-| `load_generator` | Typical `benchmark_tool` |
-|---|---|
-| `guidellm` | `guidellm` |
-| `vllm-omni-bench-serve` | `vllm-omni bench serve` |
-| `hf-open-asr-leaderboard` | HF ASR harness |
+| `load_generator`          | Typical `benchmark_tool` |
+| ------------------------- | ------------------------ |
+| `guidellm`                | `guidellm`               |
+| `vllm-omni-bench-serve`   | `vllm-omni bench serve`  |
+| `hf-open-asr-leaderboard` | HF ASR harness           |
 
 ## Column groups
 

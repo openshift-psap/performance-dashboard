@@ -397,15 +397,15 @@ See [tests/README.md](tests/README.md) for detailed test documentation.
 
 The dashboard can load CSV data directly from an AWS S3 bucket instead of local files. This is useful for production deployments where data is updated externally.
 
-| Variable                | Description                               | Default                      |
-| ----------------------- | ----------------------------------------- | ---------------------------- |
-| `S3_BUCKET`             | S3 bucket name (enables S3 mode when set) | _(none)_                     |
-| `S3_KEY`                | Path to RHAIIS CSV in bucket              | `consolidated_dashboard.csv` |
-| `S3_KEY_LLMD`           | Path to LLM-D CSV in bucket               | `llmd-dashboard.csv`         |
+| Variable                | Description                               | Default                           |
+| ----------------------- | ----------------------------------------- | --------------------------------- |
+| `S3_BUCKET`             | S3 bucket name (enables S3 mode when set) | _(none)_                          |
+| `S3_KEY`                | Path to RHAIIS CSV in bucket              | `consolidated_dashboard.csv`      |
+| `S3_KEY_LLMD`           | Path to LLM-D CSV in bucket               | `llmd-dashboard.csv`              |
 | `S3_KEY_OMNI`           | Path to Omni CSV in bucket                | `consolidated_dashboard_omni.csv` |
-| `S3_REGION`             | AWS region                                | `us-east-1`                  |
-| `AWS_ACCESS_KEY_ID`     | AWS access key (for private buckets)      | _(none)_                     |
-| `AWS_SECRET_ACCESS_KEY` | AWS secret key (for private buckets)      | _(none)_                     |
+| `S3_REGION`             | AWS region                                | `us-east-1`                       |
+| `AWS_ACCESS_KEY_ID`     | AWS access key (for private buckets)      | _(none)_                          |
+| `AWS_SECRET_ACCESS_KEY` | AWS secret key (for private buckets)      | _(none)_                          |
 
 **Behavior:**
 

@@ -1514,6 +1514,20 @@ def _performance_plots(df: pd.DataFrame):
         st.info(f"No data available for '{y_label}' with these filters.")
         return
 
+    if "underrun" in str(y_axis).lower() and "model" in sub.columns:
+        models_in_view = sub["model"].dropna().astype(str).str.lower()
+        if models_in_view.str.contains("omnivoice").any():
+            st.warning(
+                "**OmniVoice underrun is 0 by construction — not a streaming win.** "
+                "OmniVoice is a single-stage diffusion model that emits the whole "
+                "waveform in one audio chunk. Underrun measures gaps between "
+                "streamed chunks, so a single-chunk response can never register a "
+                "deficit, even when RTF > 1. This is expected behavior, not "
+                "missing or incorrect data. For OmniVoice, read TTFP ≈ E2EL (no "
+                "incremental audio) instead; underrun is meaningful only for "
+                "incrementally streaming two-stage models like Qwen3-TTS."
+            )
+
     # One trace per deployment. Configurations share a color; a non-default
     # profile is dashed, and repeated deployments are dotted/dash-dot with
     # CI repeats faded, matching the RHAIIS duplicate-run treatment.
@@ -1753,11 +1767,15 @@ def _performance_plots(df: pd.DataFrame):
             )
             color_key = (
                 "omni_perf_color_"
-                + hashlib.sha1(selected_series.encode()).hexdigest()[:10]
+                + hashlib.sha1(
+                    selected_series.encode(), usedforsecurity=False
+                ).hexdigest()[:10]
             )
             shape_key = (
                 "omni_perf_shape_"
-                + hashlib.sha1(selected_series.encode()).hexdigest()[:10]
+                + hashlib.sha1(
+                    selected_series.encode(), usedforsecurity=False
+                ).hexdigest()[:10]
             )
             selected_color = st.color_picker(
                 "Line color",
@@ -2441,6 +2459,17 @@ def _compare_versions(df: pd.DataFrame):
         )
         return
     st.dataframe(summary, use_container_width=True, hide_index=True)
+    if (
+        "Model" in summary.columns
+        and summary["Model"].astype(str).str.contains("OmniVoice", case=False).any()
+        and any("Underrun" in str(column) for column in summary.columns)
+    ):
+        st.caption(
+            "OmniVoice underrun is 0 by construction: it is a single-stage "
+            "diffusion model that delivers audio in one chunk, so the inter-chunk "
+            "underrun metric cannot register a deficit. Flat/N/A underrun deltas "
+            "for OmniVoice are not a streaming result; use TTFP ≈ E2EL instead."
+        )
     st.caption(
         "🟢 Better · 🟡 Flat (±1%) · 🔴 Worse. Cells use the geometric mean of "
         "per-concurrency deltas for the selected statistic. Statistic changes apply "

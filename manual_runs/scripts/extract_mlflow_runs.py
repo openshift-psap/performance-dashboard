@@ -32,9 +32,10 @@ import re
 import shutil
 import sys
 import tempfile
-import urllib3
 from datetime import datetime, timezone
 from pathlib import Path
+
+import urllib3
 
 DEFAULT_TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "")
 DEFAULT_WORKSPACE = os.environ.get("MLFLOW_WORKSPACE", "")
@@ -42,10 +43,12 @@ DEFAULT_ARTIFACT_PATTERNS = ["results/*"]
 
 
 def utc_now() -> str:
+    """Return the current UTC time as an ISO 8601 string."""
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def ms_to_utc(value: int | None) -> str:
+    """Convert milliseconds since epoch to an ISO 8601 UTC string."""
     if not value:
         return ""
     return datetime.fromtimestamp(value / 1000, tz=timezone.utc).isoformat(
@@ -54,15 +57,18 @@ def ms_to_utc(value: int | None) -> str:
 
 
 def safe_dirname(run_name: str, run_id: str) -> str:
+    """Return a filesystem-safe directory name."""
     name = re.sub(r"[^A-Za-z0-9._-]+", "_", run_name or "run").strip("._")
     return f"{name[:120] or 'run'}__{run_id[:8]}"
 
 
 def matches_any(path: str, patterns: list[str]) -> bool:
+    """Return whether a value matches any regex or glob pattern."""
     return any(fnmatch.fnmatch(path, pattern) for pattern in patterns)
 
 
 def flatten_run(run) -> dict:
+    """Flatten an MLflow run record into scalar columns."""
     row = {
         "run_id": run.info.run_id,
         "run_name": run.info.run_name or "",
@@ -82,6 +88,7 @@ def flatten_run(run) -> dict:
 
 
 def walk_artifacts(client, run_id: str, path: str = ""):
+    """Yield artifact paths below an MLflow artifact directory."""
     for item in client.list_artifacts(run_id, path):
         if item.is_dir:
             yield from walk_artifacts(client, run_id, item.path)
@@ -90,6 +97,7 @@ def walk_artifacts(client, run_id: str, path: str = ""):
 
 
 def select_runs(client, args):
+    """Select runs matching the CLI filters."""
     if args.run_id:
         runs = [client.get_run(run_id) for run_id in args.run_id]
     else:
@@ -114,6 +122,7 @@ def select_runs(client, args):
 
 
 def print_summary(runs) -> None:
+    """Print a short selection summary."""
     if not runs:
         return
     print(f"{'run_name':<64} {'status':<10} {'c':>4} {'req/s':>9} {'p95 RTF':>9}")
@@ -133,6 +142,7 @@ def print_summary(runs) -> None:
 
 
 def main() -> int:
+    """Run the MLflow artifact extraction CLI."""
     parser = argparse.ArgumentParser(
         description="Extract MLflow runs, metrics, and selected artifacts."
     )
