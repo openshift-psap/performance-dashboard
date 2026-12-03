@@ -1422,14 +1422,20 @@ def _performance_plots(df: pd.DataFrame):
     col1, col2, col3, col4, col5 = st.columns([1.5, 0.9, 0.8, 1.0, 1.0])
     with col1:
         y_label = st.selectbox("Select Y-Axis", list(metrics), key="omni_perf_y_axis")
+
+    def _remember_streaming_preference():
+        if "streaming" in mode_values and "non_streaming" in mode_values:
+            st.session_state[pref_key] = st.session_state.get(
+                mode_key, preferred_streaming
+            )
+
     with col3:
         streaming_on = st.toggle(
             "Streaming",
             key=mode_key,
+            on_change=_remember_streaming_preference,
             help="Show streaming results (on) or non-streaming results (off).",
         )
-        if "streaming" in mode_values and "non_streaming" in mode_values:
-            st.session_state[pref_key] = streaming_on
     with col4:
         response_format = st.selectbox(
             "Response format",
