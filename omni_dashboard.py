@@ -1857,6 +1857,13 @@ def _compare_defaults(versions: list) -> tuple:
 
 
 def _comparison_keys(base_df: pd.DataFrame, comparison_df: pd.DataFrame) -> list:
+    """Return workload keys that can safely distinguish version comparisons.
+
+    A key is included when either side has populated values. If both sides are
+    entirely blank, the key carries no signal and is skipped. Rows missing an
+    included key are excluded from the comparison rather than matched to a
+    known workload.
+    """
     keys = []
     for key in COMPARE_KEYS:
         if key not in base_df.columns or key not in comparison_df.columns:
@@ -1866,7 +1873,7 @@ def _comparison_keys(base_df: pd.DataFrame, comparison_df: pd.DataFrame) -> list
             values = frame[key].dropna().astype(str).str.strip().str.lower()
             return bool(values[~values.isin(["", "nan", "none", "n/a"])].any())
 
-        if _has_values(base_df) and _has_values(comparison_df):
+        if _has_values(base_df) or _has_values(comparison_df):
             keys.append(key)
     return keys
 
@@ -1924,18 +1931,27 @@ def _comparison_table_for_task(
     def _prepare(frame: pd.DataFrame) -> pd.DataFrame:
         prepared = frame[keys + [metric]].copy()
         for key in keys:
-            prepared[key] = (
-                prepared[key]
-                .astype(str)
-                .replace({"nan": "n/a", "None": "n/a", "": "n/a"})
-            )
+            prepared[key] = _normalize_key(prepared[key])
+        if keys:
+            prepared = prepared[~prepared[keys].eq("n/a").any(axis=1)]
         prepared["_key"] = prepared[keys].agg(" | ".join, axis=1)
         return prepared
 
+    def _normalize_key(series: pd.Series) -> pd.Series:
+        text = series.astype(str).str.strip()
+        numeric = pd.to_numeric(text, errors="coerce")
+        integral = numeric.notna() & (numeric % 1 == 0)
+        text = text.mask(integral, numeric.astype("Int64").astype(str))
+        return text.replace({"nan": "n/a", "None": "n/a", "": "n/a"})
+
+    base_prepared = _prepare(base)
+    comparison_prepared = _prepare(comparison)
+    if base_prepared.empty or comparison_prepared.empty:
+        return pd.DataFrame()
     aggregations = {metric: "mean", **dict.fromkeys(keys, "first")}
-    base_grouped = _prepare(base).groupby("_key", as_index=False).agg(aggregations)
-    comparison_grouped = (
-        _prepare(comparison).groupby("_key", as_index=False).agg(aggregations)
+    base_grouped = base_prepared.groupby("_key", as_index=False).agg(aggregations)
+    comparison_grouped = comparison_prepared.groupby("_key", as_index=False).agg(
+        aggregations
     )
     merged = base_grouped.merge(
         comparison_grouped, on="_key", suffixes=("_baseline", "_comparison")

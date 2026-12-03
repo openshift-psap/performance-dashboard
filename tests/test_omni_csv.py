@@ -105,5 +105,73 @@ def test_converter_smoke(tmp_path):
     assert len(_header(template)) == 165
 
 
+def test_asr_distinct_measurements_without_run_id(tmp_path):
+    input_csv = tmp_path / "asr.csv"
+    input_csv.write_text(
+        "model,wer,timestamp_utc,dataset,language,benchmark_tool,load_generator\n"
+        "example/asr-1b,10.0,2026-01-01T00:00:00Z,librispeech,en,asr-bench,asr-bench\n"
+        "example/asr-1b,12.0,2026-01-01T00:00:00Z,librispeech,en,asr-bench,asr-bench\n"
+    )
+    output = tmp_path / "consolidated.csv"
+    template = tmp_path / "template.csv"
+
+    subprocess.run(
+        [
+            sys.executable,
+            str(CONVERTER),
+            "--asr-csv",
+            str(input_csv),
+            "--metadata-json",
+            str(METADATA),
+            "--output",
+            str(output),
+            "--template",
+            str(template),
+        ],
+        check=True,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+    rows = _read_csv(output)
+    assert len(rows) == 2
+    assert len({row["run_name"] for row in rows}) == 2
+
+
+def test_asr_exact_replays_still_deduplicate(tmp_path):
+    input_csv = tmp_path / "asr.csv"
+    input_csv.write_text(
+        "model,wer,timestamp_utc,dataset,language,benchmark_tool,load_generator\n"
+        "example/asr-1b,10.0,2026-01-01T00:00:00Z,librispeech,en,asr-bench,asr-bench\n"
+        "example/asr-1b,10.0,2026-01-01T00:00:00Z,librispeech,en,asr-bench,asr-bench\n"
+    )
+    output = tmp_path / "consolidated.csv"
+    template = tmp_path / "template.csv"
+
+    subprocess.run(
+        [
+            sys.executable,
+            str(CONVERTER),
+            "--asr-csv",
+            str(input_csv),
+            "--metadata-json",
+            str(METADATA),
+            "--output",
+            str(output),
+            "--template",
+            str(template),
+        ],
+        check=True,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+    rows = _read_csv(output)
+    assert len(rows) == 1
+    assert rows[0]["run_name"].startswith("asr-example/asr-1b-librispeech-en-")
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

@@ -20,6 +20,7 @@ import csv
 import datetime as dt
 import fnmatch
 import glob
+import hashlib
 import json
 import os
 import re
@@ -657,6 +658,22 @@ def pick(row, aliases):
     return ""
 
 
+def _asr_identity_suffix(row):
+    """Return a stable fingerprint for ASR rows without an MLflow run id."""
+    fields = (
+        "timestamp_utc",
+        "wer",
+        "wer_ci_lower",
+        "wer_ci_upper",
+        "rtfx",
+        "num_utterances",
+        "duration_s",
+        "audio_input_duration_s_total",
+    )
+    payload = "|".join(f"{field}={row.get(field, '')}" for field in fields)
+    return hashlib.sha1(payload.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
+
+
 def build_asr_row(r, path, metadata):
     """Build a canonical row from ASR results."""
     defaults = metadata.get("asr_defaults", {})
@@ -714,7 +731,7 @@ def build_asr_row(r, path, metadata):
     row["mlflow_experiment_id"] = pick(r, ASR_ALIASES["mlflow_experiment_id"])
     row["quality_metric"] = "wer"
     row["quality_value"] = fnum(wer)
-    suffix = row["mlflow_run_id"] or row["timestamp_utc"] or f"wer-{row['wer']}"
+    suffix = row["mlflow_run_id"] or _asr_identity_suffix(row)
     suffix = re.sub(r"[^A-Za-z0-9_.:-]+", "-", str(suffix)).strip("-")
     row["run_name"] = f"asr-{model}-{row['dataset']}-{row['language']}-{suffix}"
     row["benchmark_run_id"] = row["run_name"]
