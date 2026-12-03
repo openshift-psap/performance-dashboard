@@ -1378,20 +1378,23 @@ def _performance_plots(df: pd.DataFrame):
             if str(value).strip()
         }
     mode_key = "omni_perf_streaming"
-    if mode_key not in st.session_state:
+    pref_key = "omni_perf_streaming_pref"
+    if pref_key not in st.session_state:
         preferred_streaming = True
         streaming_param = _query_first("omni_streaming")
         if streaming_param in ("0", "false", "off"):
             preferred_streaming = False
         elif streaming_param in ("1", "true", "on"):
             preferred_streaming = True
+        st.session_state[pref_key] = preferred_streaming
         st.session_state[mode_key] = preferred_streaming
-    preferred_streaming = st.session_state.get(mode_key, True)
+    preferred_streaming = st.session_state.get(pref_key, True)
     selected_mode, toggle_default = _resolve_benchmark_mode(
         mode_values, preferred_streaming
     )
-    if selected_mode:
-        st.session_state[mode_key] = toggle_default
+    st.session_state[mode_key] = (
+        toggle_default if selected_mode else preferred_streaming
+    )
 
     x_label = "Concurrency"
     x_axis = "concurrency"
@@ -1425,6 +1428,8 @@ def _performance_plots(df: pd.DataFrame):
             key=mode_key,
             help="Show streaming results (on) or non-streaming results (off).",
         )
+        if "streaming" in mode_values and "non_streaming" in mode_values:
+            st.session_state[pref_key] = streaming_on
     with col4:
         response_format = st.selectbox(
             "Response format",
@@ -1934,13 +1939,20 @@ def _comparison_table_for_task(
             prepared[key] = _normalize_key(prepared[key])
         if keys:
             prepared = prepared[~prepared[keys].eq("n/a").any(axis=1)]
+        if prepared.empty:
+            return prepared
         prepared["_key"] = prepared[keys].astype(str).agg(" | ".join, axis=1)
         return prepared
 
     def _normalize_key(series: pd.Series) -> pd.Series:
         def _one(value) -> str:
+            try:
+                if pd.isna(value):
+                    return "n/a"
+            except (TypeError, ValueError):
+                pass
             text = str(value).strip()
-            if text.lower() in ("", "nan", "none", "n/a"):
+            if text.lower() in ("", "nan", "none", "n/a", "<na>"):
                 return "n/a"
             try:
                 numeric = float(text)

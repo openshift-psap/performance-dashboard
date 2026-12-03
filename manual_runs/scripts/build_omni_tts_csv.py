@@ -263,12 +263,12 @@ def mlflow_run_id_for(mlflow_index, run_name, deployment_uuid, concurrency):
     """Look up a run id from the optional MLflow cache."""
     if not mlflow_index:
         return ""
-    run_id = mlflow_index.get("by_name", {}).get(run_name, "")
-    if run_id:
-        return run_id
-    return mlflow_index.get("by_uuid_concurrency", {}).get(
+    run_id = mlflow_index.get("by_uuid_concurrency", {}).get(
         (deployment_uuid, concurrency), ""
     )
+    if run_id:
+        return run_id
+    return mlflow_index.get("by_name", {}).get(run_name, "")
 
 
 def slug(text):
