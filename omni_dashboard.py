@@ -221,7 +221,9 @@ def _blank_nan(frame: pd.DataFrame) -> pd.DataFrame:
     display = frame.copy()
     for column in display.columns:
         if pd.api.types.is_float_dtype(display[column]):
-            display[column] = display[column].astype("Float64")
+            display[column] = display[column].map(
+                lambda value: "" if pd.isna(value) else str(value)
+            )
     return display
 
 
