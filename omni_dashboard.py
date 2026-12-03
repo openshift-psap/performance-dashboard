@@ -2498,8 +2498,9 @@ def render_omni_dashboard(csv_path: str = "datasets/omni/consolidated_dashboard_
     csv_path = os.environ.get("OMNI_CSV_PATH", csv_path)
     st.header("vLLM-Omni Performance")
     st.caption(
-        "Speech-out (TTS) benchmarks. Overview is the default page; "
-        "Performance Plots uses the RHAIIS filter and chart layout."
+        "Speech-out (TTS) benchmarks. Use Performance Plots to study model "
+        "performance across versions and review throughput, TTFP, RTF, "
+        "underrun, and audio throughput."
     )
     section = _render_sidebar_nav()
     df = load_omni_data(csv_path)
