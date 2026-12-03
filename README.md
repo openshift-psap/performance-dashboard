@@ -286,17 +286,19 @@ The Omni dashboard reads `datasets/omni/consolidated_dashboard_omni.csv` locally
 - `datasets/omni/consolidated_dashboard_omni_tts_template.csv`
 - `datasets/omni/consolidated_dashboard_omni_metadata.example.json`
 
-Convert vLLM-Omni bench JSON, optional ASR CSV/JSON, and an optional legacy benchmark CSV:
+Build the staged 77-column TTS CSV:
 
 ```bash
-python manual_runs/scripts/build_consolidated_omni_csv.py \
-  --metadata-json datasets/omni/consolidated_dashboard_omni_metadata.example.json \
-  --omni-json path/to/omni-json/ \
-  --asr-csv path/to/asr-results.csv \
+python manual_runs/scripts/build_omni_tts_csv.py \
+  --recipe-root ~/omni-perf-benchmark-recipe \
   --output datasets/omni/consolidated_dashboard_omni.csv
 ```
 
-See `docs/omni-dashboard.md` for the schema, units, and the extension rule: add new metrics to `extra_json` first and promote them to first-class columns only when a dashboard panel needs them.
+The older 165-column converter (`build_consolidated_omni_csv.py`) and its
+metadata example remain for the legacy schema/template.
+
+See `docs/omni-dashboard.md` for the schema, units, dashboard sections, and
+configuration.
 
 ## MLPerf Data Management
 

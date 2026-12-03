@@ -2,7 +2,7 @@
 """Build the staged Omni TTS dashboard CSV (Qwen3-TTS only).
 
 Reads benchmark artifacts from the read-only recipe checkout and writes the
-77-column schema documented in docs/omni-tts-column-sources.md.
+77-column schema documented in docs/omni-dashboard.md.
 
 Groups:
   1. 3.5 legacy  -- results/3.5/benchmark_results.csv + raw JSON per json_file
