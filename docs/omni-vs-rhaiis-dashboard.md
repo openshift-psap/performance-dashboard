@@ -234,8 +234,7 @@ Still open: Q2/Q3 (page scope and graph-selection semantics), TP/version labelin
   3. S3 `S3_LOGS_PREFIX<deployment_uuid>.log` when `S3_LOGS_BUCKET` is set.
 - Log resolution is automatic: one run selector and one **Fetch Log** button, with no extra log-file selector. Ranking prefers the full server log, then the startup log, then the benchmark log.
 - The view always shows the complete log, and **Download Full Log** downloads it.
-- Added a sanitized demo log at `datasets/omni/logs/demo-tts-c1.log` so the public sample row works without configuring a log backend.
-- Tested locally with the demo log and with the real 3.6 GA c1 run: the full 6,086,641-character server log rendered end to end, and the demo log loaded completely.
+- Tested with the real 3.6 GA c1 run: the full 6,086,641-character server log rendered end to end.
 
 ## Checkpoint 8 — Compare Versions implemented
 
@@ -255,21 +254,14 @@ Still open: Q2/Q3 (page scope and graph-selection semantics), TP/version labelin
   - All common concurrency levels are used automatically (c1/c4/c8/c16 for the 3.5 → 3.6 comparison).
   - Same-version and one-version datasets show clear warnings.
 
-## Checkpoint 9 — task selector and dummy STT data
+## Checkpoint 9 — task selector
 
 - Added a **Tasks** multiselect to Compare Versions. It cascades into model and metric options, so TTS and ASR/STT comparisons are isolated.
 - Task labels are modality-explicit and ordered: `TTS - Voice Clone`, `TTS - Default Voice`, `TTS - Voice Design`, `ASR / STT - Transcription`, `Text - Text generation`. ASR/STT has a single transcription task.
 - Fixed comparison key selection to run **per task**, so a dataset present on only one side no longer breaks matching for another task. TTS and ASR rows now coexist correctly in one comparison.
-- Added `datasets/omni/consolidated_dashboard_omni_dummy_stt.csv`:
-  - `example/asr-2b` across `vllm-omni-3.5-ea2` and `vllm-omni-3.6.0-ga`.
-  - GuideLLM online rows at c1/c8/c32 with RTFx and transcription throughput.
-  - Offline WER rows for both versions.
-  - Matching `dummy-stt-*.log` files under `datasets/omni/logs/`.
 - Tested:
   - All tasks selected: summary shows TTS and ASR rows separately.
   - ASR/STT only: model auto-narrows to `example/asr-2b`, metric defaults to WER, title shows `Task: ASR / STT | Dataset: librispeech`.
-  - Dummy STT log loads end to end in View Logs.
-  - Fixture test validates 8 rows, two versions, online/offline load generators, and log files.
 
 ## Checkpoint 10 — single load generator per comparison
 
@@ -292,12 +284,10 @@ Still open: Q2/Q3 (page scope and graph-selection semantics), TP/version labelin
 - Removed the selected-metric cards, delta bar chart, and per-concurrency details table.
 - Compare Versions is now a single all-metric summary table plus CSV download, matching the RHAIIS table-first pattern.
 - The Statistic selector still controls Mean / Median / P95 / P99 for the stats-based columns. Single-value metrics (throughput, WER, RTFx, transcription throughput) do not change when the statistic changes.
-- Dummy STT rows include E2EL Mean/Median/P95/P99 with distinct version deltas so the statistic selector is testable for ASR/STT.
 
 ## Checkpoint 13 — statistic-aware STT summary
 
 - Added End-to-End Latency to the Compare Versions summary columns.
-- Expanded the dummy STT fixture with E2EL Mean/Median/P95/P99 values. The version deltas differ by statistic (−16% Mean, −18% Median, −12% P95, −10% P99).
 - Single-value metrics (throughput, WER, RTFx, transcription throughput) intentionally stay the same when the statistic changes; the page caption explains this.
 - Fixed the offline/`n/a` concurrency path so offline WER rows render in the summary.
 - Verified in the UI: ASR-only + GuideLLM shows an `E2EL P95` column at P95 and `E2EL Mean` at Mean, with different values.

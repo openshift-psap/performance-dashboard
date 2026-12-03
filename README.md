@@ -280,10 +280,10 @@ When you have code changes:
 
 ## Omni Data Management
 
-The Omni dashboard reads `datasets/omni/consolidated_dashboard_omni.csv` locally, or the `S3_KEY_OMNI` object when `S3_BUCKET` is set. A sanitized sample and header-only template are included:
+The Omni dashboard reads `datasets/omni/consolidated_dashboard_omni.csv` locally, or the `S3_KEY_OMNI` object when `S3_BUCKET` is set. Header-only templates and a converter metadata example are included:
 
 - `datasets/omni/consolidated_dashboard_omni_template.csv`
-- `datasets/omni/consolidated_dashboard_omni_sample.csv`
+- `datasets/omni/consolidated_dashboard_omni_tts_template.csv`
 - `datasets/omni/consolidated_dashboard_omni_metadata.example.json`
 
 Convert vLLM-Omni bench JSON, optional ASR CSV/JSON, and an optional legacy benchmark CSV:

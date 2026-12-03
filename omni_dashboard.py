@@ -2535,7 +2535,7 @@ def _render_section(section: str, df: pd.DataFrame):
 
 
 def render_omni_dashboard(
-    csv_path: str = "datasets/omni/consolidated_dashboard_omni_sample.csv",
+    csv_path: str = "datasets/omni/consolidated_dashboard_omni.csv",
 ):
     """Render the Omni dashboard shell and the selected section."""
     csv_path = os.environ.get("OMNI_CSV_PATH", csv_path)

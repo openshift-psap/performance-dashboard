@@ -260,34 +260,11 @@ The full column set stays available behind a “show all columns” toggle and t
 
 Included in the repo:
 
-| File                                                              | Purpose                                                                                 |
-| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `datasets/omni/consolidated_dashboard_omni_template.csv`          | Header-only 165-column template                                                         |
-| `datasets/omni/consolidated_dashboard_omni_sample.csv`            | Sanitized TTS, ASR (HF harness), audio-to-text (GuideLLM), and text example rows        |
-| `datasets/omni/consolidated_dashboard_omni_dummy_stt.csv`         | 8 sanitized ASR/STT test rows across two versions (GuideLLM c1/c8/c32 plus offline WER) |
-| `datasets/omni/logs/dummy-stt-*.log`                              | Matching sanitized STT server logs for View Logs                                        |
-| `datasets/omni/consolidated_dashboard_omni_metadata.example.json` | Example defaults for the converter                                                      |
-
-The sample uses only `example/...` models and `demo` metadata. Do not commit production hostnames, deployment IDs, MLflow IDs, private image digests, or credentials.
-
-## Dummy STT test data
-
-`datasets/omni/consolidated_dashboard_omni_dummy_stt.csv` exercises the ASR/STT path without a real run:
-
-- Model `example/asr-2b`, versions `vllm-omni-3.5-ea2` and `vllm-omni-3.6.0-ga`.
-- GuideLLM online rows at concurrency 1, 8, and 32 with RTFx, transcription throughput, and E2EL Mean/Median/P95/P99.
-- Offline WER rows for both versions using the HF ASR leaderboard harness.
-- Matching logs under `datasets/omni/logs/` for View Logs.
-
-Run the dashboard against it with:
-
-```bash
-OMNI_CSV_PATH=datasets/omni/consolidated_dashboard_omni_dummy_stt.csv \
-OMNI_LOG_DIR=datasets/omni/logs \
-streamlit run dashboard.py
-```
-
-To test STT alongside TTS data, concatenate the dummy rows with another consolidated CSV that has the same 165-column header.
+| File                                                              | Purpose                                |
+| ----------------------------------------------------------------- | -------------------------------------- |
+| `datasets/omni/consolidated_dashboard_omni_template.csv`          | Header-only 165-column legacy template |
+| `datasets/omni/consolidated_dashboard_omni_tts_template.csv`      | Header-only 77-column TTS template     |
+| `datasets/omni/consolidated_dashboard_omni_metadata.example.json` | Example defaults for the converter     |
 
 ## Row granularity
 

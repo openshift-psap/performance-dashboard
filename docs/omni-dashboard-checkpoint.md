@@ -38,10 +38,9 @@ MLflow is the provenance layer. The CSV is the dashboard-facing, denormalized ta
 - `accelerator` is the only hardware column; exact GPU SKU belongs in `extra_json.gpu_sku`.
 - `benchmark_tool` is the exact CLI/tool; `load_generator` is the dashboard-facing family (`guidellm`, `vllm-omni-bench-serve`, `offline`).
 - Add new metrics to `extra_json` first. Promote to a first-class column only when a dashboard panel must filter or chart it.
-- Sanitized fixtures in the repo:
-  - `consolidated_dashboard_omni_template.csv` — header only.
-  - `consolidated_dashboard_omni_sample.csv` — TTS/ASR/text examples.
-  - `consolidated_dashboard_omni_dummy_stt.csv` — 8 ASR/STT rows across two versions, plus matching logs.
+- Templates in the repo:
+  - `consolidated_dashboard_omni_template.csv` — header only (165 columns).
+  - `consolidated_dashboard_omni_tts_template.csv` — header only (77 columns).
 - Legacy TTS rows without a dataset are shown as `(unspecified)` by the dataset filter; the raw `dataset` field is left untouched for version matching.
 
 ## Performance Plots
@@ -88,10 +87,9 @@ MLflow is the provenance layer. The CSV is the dashboard-facing, denormalized ta
 
 ## Tests and fixtures
 
-- `tests/test_omni_csv.py` — 5 tests: schema/sample, placeholder metadata, demo log, dummy STT fixture, converter smoke.
-- `tests/test_omni_filter_persistence.py` — 6 tests: selections survive upstream changes, invalid values are pruned, fallback to all when nothing remains.
+- `tests/test_omni_csv.py` — template schema checks and converter smoke.
+- `tests/test_omni_filter_persistence.py` — selections survive upstream changes, invalid values are pruned, fallback to all when nothing remains.
 - Full suite: **191 passed**.
-- Dummy STT fixture has GuideLLM c1/c8/c32 rows plus offline WER rows for `vllm-omni-3.5-ea2` and `vllm-omni-3.6.0-ga`.
 
 ## Deferred / open
 
