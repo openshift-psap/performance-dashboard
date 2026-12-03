@@ -14,6 +14,7 @@ Usage:
 
 Future metrics go in `extra_json` until promoted to a first-class column.
 """
+
 import argparse
 import csv
 import datetime as dt
@@ -27,90 +28,227 @@ from collections import Counter
 SCHEMA_VERSION = "1.0"
 
 CORE_COLUMNS = [
-    "schema_version", "source_format", "timestamp_utc", "run_name",
-    "benchmark_run_id", "repetition", "mlflow_run_id", "mlflow_parent_run_id", "mlflow_experiment_id",
-    "cluster", "namespace", "deployment_uuid", "deployment_pod_name",
+    "schema_version",
+    "source_format",
+    "timestamp_utc",
+    "run_name",
+    "benchmark_run_id",
+    "repetition",
+    "mlflow_run_id",
+    "mlflow_parent_run_id",
+    "mlflow_experiment_id",
+    "cluster",
+    "namespace",
+    "deployment_uuid",
+    "deployment_pod_name",
     "grafana_dashboard_uid",
-    "model", "model_revision", "runtime", "runtime_version",
-    "vllm_version", "vllm_omni_version", "image_tag", "image_digest",
-    "accelerator", "gpu_count", "tp", "pp", "dp",
-    "modality", "input_modality", "output_modality", "task_type",
-    "benchmark_tool", "benchmark_tool_version", "load_generator",
-    "dataset", "dataset_path", "dataset_split", "locale",
-    "num_prompts", "num_utterances", "request_rate", "concurrency",
-    "measured_concurrency", "num_warmups", "turns", "prefix_tokens",
-    "prefix_count", "prefix_caching", "spec_decoding", "request_type",
-    "extra_body_json", "runtime_args", "env_vars_json",
-    "max_num_seqs", "max_num_batched_tokens",
-    "duration_s", "successful_requests", "errored_requests",
-    "benchmark_start_ms", "benchmark_end_ms",
+    "model",
+    "model_revision",
+    "runtime",
+    "runtime_version",
+    "vllm_version",
+    "vllm_omni_version",
+    "image_tag",
+    "image_digest",
+    "accelerator",
+    "gpu_count",
+    "tp",
+    "pp",
+    "dp",
+    "modality",
+    "input_modality",
+    "output_modality",
+    "task_type",
+    "benchmark_tool",
+    "benchmark_tool_version",
+    "load_generator",
+    "dataset",
+    "dataset_path",
+    "dataset_split",
+    "locale",
+    "num_prompts",
+    "num_utterances",
+    "request_rate",
+    "concurrency",
+    "measured_concurrency",
+    "num_warmups",
+    "turns",
+    "prefix_tokens",
+    "prefix_count",
+    "prefix_caching",
+    "spec_decoding",
+    "request_type",
+    "extra_body_json",
+    "runtime_args",
+    "env_vars_json",
+    "max_num_seqs",
+    "max_num_batched_tokens",
+    "duration_s",
+    "successful_requests",
+    "errored_requests",
+    "benchmark_start_ms",
+    "benchmark_end_ms",
 ]
 
 TEXT_COLUMNS = [
-    "prompt_tokens_requested", "output_tokens_requested",
-    "prompt_tokens_total", "output_tokens_total",
-    "prompt_tokens_mean", "prompt_tokens_p99",
-    "output_tokens_mean", "output_tokens_p99",
-    "ttft_ms_mean", "ttft_ms_median", "ttft_ms_std", "ttft_ms_p25",
-    "ttft_ms_p50", "ttft_ms_p75", "ttft_ms_p90", "ttft_ms_p95", "ttft_ms_p99",
-    "tpot_ms_mean", "tpot_ms_median", "tpot_ms_std", "tpot_ms_p50",
-    "tpot_ms_p95", "tpot_ms_p99",
-    "itl_ms_mean", "itl_ms_median", "itl_ms_std", "itl_ms_p50",
-    "itl_ms_p95", "itl_ms_p99",
-    "e2el_ms_mean", "e2el_ms_median", "e2el_ms_std", "e2el_ms_p25",
-    "e2el_ms_p50", "e2el_ms_p75", "e2el_ms_p90", "e2el_ms_p95",
-    "e2el_ms_p99", "e2el_ms_min", "e2el_ms_max",
-    "request_throughput_rps", "output_token_throughput",
+    "prompt_tokens_requested",
+    "output_tokens_requested",
+    "prompt_tokens_total",
+    "output_tokens_total",
+    "prompt_tokens_mean",
+    "prompt_tokens_p99",
+    "output_tokens_mean",
+    "output_tokens_p99",
+    "ttft_ms_mean",
+    "ttft_ms_median",
+    "ttft_ms_std",
+    "ttft_ms_p25",
+    "ttft_ms_p50",
+    "ttft_ms_p75",
+    "ttft_ms_p90",
+    "ttft_ms_p95",
+    "ttft_ms_p99",
+    "tpot_ms_mean",
+    "tpot_ms_median",
+    "tpot_ms_std",
+    "tpot_ms_p50",
+    "tpot_ms_p95",
+    "tpot_ms_p99",
+    "itl_ms_mean",
+    "itl_ms_median",
+    "itl_ms_std",
+    "itl_ms_p50",
+    "itl_ms_p95",
+    "itl_ms_p99",
+    "e2el_ms_mean",
+    "e2el_ms_median",
+    "e2el_ms_std",
+    "e2el_ms_p25",
+    "e2el_ms_p50",
+    "e2el_ms_p75",
+    "e2el_ms_p90",
+    "e2el_ms_p95",
+    "e2el_ms_p99",
+    "e2el_ms_min",
+    "e2el_ms_max",
+    "request_throughput_rps",
+    "output_token_throughput",
     "total_token_throughput",
 ]
 
 SPEECH_COLUMNS = [
-    "audio_ttfp_ms_mean", "audio_ttfp_ms_median", "audio_ttfp_ms_std",
-    "audio_ttfp_ms_p25", "audio_ttfp_ms_p50", "audio_ttfp_ms_p75",
-    "audio_ttfp_ms_p90", "audio_ttfp_ms_p95", "audio_ttfp_ms_p99",
-    "audio_rtf_mean", "audio_rtf_median", "audio_rtf_std", "audio_rtf_p25",
-    "audio_rtf_p50", "audio_rtf_p75", "audio_rtf_p90", "audio_rtf_p95",
+    "audio_ttfp_ms_mean",
+    "audio_ttfp_ms_median",
+    "audio_ttfp_ms_std",
+    "audio_ttfp_ms_p25",
+    "audio_ttfp_ms_p50",
+    "audio_ttfp_ms_p75",
+    "audio_ttfp_ms_p90",
+    "audio_ttfp_ms_p95",
+    "audio_ttfp_ms_p99",
+    "audio_rtf_mean",
+    "audio_rtf_median",
+    "audio_rtf_std",
+    "audio_rtf_p25",
+    "audio_rtf_p50",
+    "audio_rtf_p75",
+    "audio_rtf_p90",
+    "audio_rtf_p95",
     "audio_rtf_p99",
-    "audio_duration_s_mean", "audio_duration_s_median", "audio_duration_s_p50",
-    "audio_duration_s_p95", "audio_duration_s_p99",
-    "audio_underrun_s_mean", "audio_underrun_s_median",
-    "audio_underrun_s_p50", "audio_underrun_s_p95", "audio_underrun_s_p99",
-    "audio_throughput_x", "audio_output_duration_s_total",
-    "audio_frames_total", "audio_sample_rate_hz",
+    "audio_duration_s_mean",
+    "audio_duration_s_median",
+    "audio_duration_s_p50",
+    "audio_duration_s_p95",
+    "audio_duration_s_p99",
+    "audio_underrun_s_mean",
+    "audio_underrun_s_median",
+    "audio_underrun_s_p50",
+    "audio_underrun_s_p95",
+    "audio_underrun_s_p99",
+    "audio_throughput_x",
+    "audio_output_duration_s_total",
+    "audio_frames_total",
+    "audio_sample_rate_hz",
     "audio_continuity_ok_rate",
 ]
 
 ASR_COLUMNS = [
-    "wer", "wer_ci_lower", "wer_ci_upper", "rtfx",
+    "wer",
+    "wer_ci_lower",
+    "wer_ci_upper",
+    "rtfx",
     "transcription_throughput_utterances_s",
-    "audio_input_duration_s_total", "normalization", "language",
+    "audio_input_duration_s_total",
+    "normalization",
+    "language",
 ]
 
 STAGE_COLUMNS = [
-    "stage_0_ttft_ms_p50", "stage_0_ttft_ms_p95",
-    "stage_1_ttft_ms_p50", "stage_1_ttft_ms_p95",
-    "stage_0_gen_time_ms_p50", "stage_0_gen_time_ms_p95",
-    "stage_1_gen_time_ms_p50", "stage_1_gen_time_ms_p95",
-    "transfer_tx_ms_p50", "transfer_tx_ms_p95", "stage_metrics_json",
-    "gpu_util_mean", "gpu_util_p95", "gpu_mem_used_mean_mb",
-    "gpu_power_mean_w", "gpu_temp_max_c",
+    "stage_0_ttft_ms_p50",
+    "stage_0_ttft_ms_p95",
+    "stage_1_ttft_ms_p50",
+    "stage_1_ttft_ms_p95",
+    "stage_0_gen_time_ms_p50",
+    "stage_0_gen_time_ms_p95",
+    "stage_1_gen_time_ms_p50",
+    "stage_1_gen_time_ms_p95",
+    "transfer_tx_ms_p50",
+    "transfer_tx_ms_p95",
+    "stage_metrics_json",
+    "gpu_util_mean",
+    "gpu_util_p95",
+    "gpu_mem_used_mean_mb",
+    "gpu_power_mean_w",
+    "gpu_temp_max_c",
 ]
 
-EXTRA_COLUMNS = ["quality_metric", "quality_value", "extra_json", "notes", "source_file"]
+EXTRA_COLUMNS = [
+    "quality_metric",
+    "quality_value",
+    "extra_json",
+    "notes",
+    "source_file",
+]
 
 CANONICAL_COLUMNS = (
-    CORE_COLUMNS + TEXT_COLUMNS + SPEECH_COLUMNS + ASR_COLUMNS
-    + STAGE_COLUMNS + EXTRA_COLUMNS
+    CORE_COLUMNS
+    + TEXT_COLUMNS
+    + SPEECH_COLUMNS
+    + ASR_COLUMNS
+    + STAGE_COLUMNS
+    + EXTRA_COLUMNS
 )
 
 RAW_LIST_KEYS = {
-    "ttfts", "tpots", "itls", "e2els", "generated_texts", "errors",
-    "audio_ttfps", "audio_durations", "audio_frames", "stage_gen_times_ms",
-    "postprocess_times_ms", "serving_time_to_first_outputs_ms",
-    "time_per_output_units_ms", "inter_output_latencies_ms",
+    "ttfts",
+    "tpots",
+    "itls",
+    "e2els",
+    "generated_texts",
+    "errors",
+    "audio_ttfps",
+    "audio_durations",
+    "audio_frames",
+    "stage_gen_times_ms",
+    "postprocess_times_ms",
+    "serving_time_to_first_outputs_ms",
+    "time_per_output_units_ms",
+    "inter_output_latencies_ms",
 }
 
-STATS = ("mean", "median", "std", "p25", "p50", "p75", "p90", "p95", "p99", "min", "max")
+STATS = (
+    "mean",
+    "median",
+    "std",
+    "p25",
+    "p50",
+    "p75",
+    "p90",
+    "p95",
+    "p99",
+    "min",
+    "max",
+)
 PERCENTILE_SETS = {
     "audio_ttfp_ms": "audio_ttfp_ms",
     "audio_rtf": "audio_rtf",
@@ -150,8 +288,12 @@ def jdump(v):
 def parse_timestamp(value, fallback_path):
     if value:
         value = str(value)
-        for fmt in ("%Y%m%d-%H%M%S", "%Y-%m-%dT%H:%M:%SZ",
-                    "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+        for fmt in (
+            "%Y%m%d-%H%M%S",
+            "%Y-%m-%dT%H:%M:%SZ",
+            "%Y-%m-%dT%H:%M:%S",
+            "%Y-%m-%d %H:%M:%S",
+        ):
             try:
                 parsed = dt.datetime.strptime(value, fmt)
                 return parsed.replace(tzinfo=dt.timezone.utc).isoformat()
@@ -185,11 +327,17 @@ def match_meta(metadata, rel):
             pattern_meta = dict(pattern)
             break
     for k, v in pattern_meta.items():
-        if k not in ("glob", "run_name_template", "mlflow_run_id_by_concurrency",
-                     "bench_log_dir"):
+        if k not in (
+            "glob",
+            "run_name_template",
+            "mlflow_run_id_by_concurrency",
+            "bench_log_dir",
+        ):
             meta[k] = v
     meta["run_name_template"] = pattern_meta.get("run_name_template", "")
-    meta["mlflow_run_id_by_concurrency"] = pattern_meta.get("mlflow_run_id_by_concurrency", {})
+    meta["mlflow_run_id_by_concurrency"] = pattern_meta.get(
+        "mlflow_run_id_by_concurrency", {}
+    )
     meta["bench_log_dir"] = pattern_meta.get("bench_log_dir", "")
     meta["_pattern"] = pattern_meta
     return meta
@@ -198,14 +346,18 @@ def match_meta(metadata, rel):
 def apply_meta(row, meta, source, concurrency, stem):
     for k, v in meta.items():
         if k.startswith("_") or k in (
-                "run_name_template", "mlflow_run_id_by_concurrency", "bench_log_dir"):
+            "run_name_template",
+            "mlflow_run_id_by_concurrency",
+            "bench_log_dir",
+        ):
             continue
         if k in row and row[k] == "":
             row[k] = v
     template = meta.get("run_name_template")
     if template:
         row["run_name"] = template.format(
-            concurrency=concurrency, stem=stem,
+            concurrency=concurrency,
+            stem=stem,
             model=sget(source, "model_id", "model", default=row.get("model", "")),
             task_type=row.get("task_type", ""),
         )
@@ -269,7 +421,9 @@ def build_omni_row(path, metadata):
     row["num_prompts"] = fnum(d.get("num_prompts", ""))
     row["request_rate"] = fnum(d.get("request_rate", ""))
     row["duration_s"] = fnum(d.get("duration", ""))
-    row["successful_requests"] = fnum(sget(d, "completed", "successful_requests", default=""))
+    row["successful_requests"] = fnum(
+        sget(d, "completed", "successful_requests", default="")
+    )
     row["errored_requests"] = fnum(sget(d, "failed", "errored_requests", default=""))
     row["request_throughput_rps"] = fnum(d.get("request_throughput", ""))
     row["output_token_throughput"] = fnum(d.get("output_throughput", ""))
@@ -303,17 +457,42 @@ def build_omni_row(path, metadata):
         row["audio_continuity_ok_rate"] = continuity
 
     apply_meta(row, meta, d, conc_int, stem)
-    row["load_generator"] = row.get("load_generator") or meta.get("load_generator") or row.get("benchmark_tool") or "vllm-omni-bench-serve"
-    row["timestamp_utc"] = row.get("timestamp_utc") or parse_timestamp(d.get("date"), path)
-    row["audio_sample_rate_hz"] = row.get("audio_sample_rate_hz") or fnum(meta.get("audio_sample_rate_hz", ""))
+    row["load_generator"] = (
+        row.get("load_generator")
+        or meta.get("load_generator")
+        or row.get("benchmark_tool")
+        or "vllm-omni-bench-serve"
+    )
+    row["timestamp_utc"] = row.get("timestamp_utc") or parse_timestamp(
+        d.get("date"), path
+    )
+    row["audio_sample_rate_hz"] = row.get("audio_sample_rate_hz") or fnum(
+        meta.get("audio_sample_rate_hz", "")
+    )
 
     consumed = {
-        "model_id", "model", "max_concurrency", "concurrency", "num_prompts",
-        "request_rate", "duration", "completed", "failed", "successful_requests",
-        "errored_requests", "request_throughput", "output_throughput",
-        "total_token_throughput", "total_input_tokens", "total_output_tokens",
-        "audio_throughput", "total_audio_duration_s", "total_audio_frames",
-        "stage_durations_mean", "stage_durations_p50", "stage_durations_p99",
+        "model_id",
+        "model",
+        "max_concurrency",
+        "concurrency",
+        "num_prompts",
+        "request_rate",
+        "duration",
+        "completed",
+        "failed",
+        "successful_requests",
+        "errored_requests",
+        "request_throughput",
+        "output_throughput",
+        "total_token_throughput",
+        "total_input_tokens",
+        "total_output_tokens",
+        "audio_throughput",
+        "total_audio_duration_s",
+        "total_audio_frames",
+        "stage_durations_mean",
+        "stage_durations_p50",
+        "stage_durations_p99",
     }
     for src_prefix in PERCENTILE_SETS:
         for stat in STATS:
@@ -372,12 +551,24 @@ def build_legacy_row(r, path, metadata):
     for stat in ("mean", "median", "p50", "p95", "p99"):
         row[f"audio_duration_s_{stat}"] = fnum(r.get(f"audio_duration_{stat}", ""))
         row[f"audio_underrun_s_{stat}"] = fnum(r.get(f"audio_underrun_{stat}", ""))
-    row["audio_duration_s_mean"] = fnum(r.get("audio_duration_mean", row["audio_duration_s_mean"]))
-    row["audio_duration_s_median"] = fnum(r.get("audio_duration_median", row["audio_duration_s_median"]))
-    row["audio_duration_s_p99"] = fnum(r.get("audio_duration_p99", row["audio_duration_s_p99"]))
-    row["audio_underrun_s_mean"] = fnum(r.get("audio_underrun_mean", row["audio_underrun_s_mean"]))
-    row["audio_underrun_s_median"] = fnum(r.get("audio_underrun_median", row["audio_underrun_s_median"]))
-    row["audio_underrun_s_p99"] = fnum(r.get("audio_underrun_p99", row["audio_underrun_s_p99"]))
+    row["audio_duration_s_mean"] = fnum(
+        r.get("audio_duration_mean", row["audio_duration_s_mean"])
+    )
+    row["audio_duration_s_median"] = fnum(
+        r.get("audio_duration_median", row["audio_duration_s_median"])
+    )
+    row["audio_duration_s_p99"] = fnum(
+        r.get("audio_duration_p99", row["audio_duration_s_p99"])
+    )
+    row["audio_underrun_s_mean"] = fnum(
+        r.get("audio_underrun_mean", row["audio_underrun_s_mean"])
+    )
+    row["audio_underrun_s_median"] = fnum(
+        r.get("audio_underrun_median", row["audio_underrun_s_median"])
+    )
+    row["audio_underrun_s_p99"] = fnum(
+        r.get("audio_underrun_p99", row["audio_underrun_s_p99"])
+    )
 
     if legacy_task == "voice_clone":
         row["extra_body_json"] = '{"task_type":"Base"}'
@@ -386,16 +577,20 @@ def build_legacy_row(r, path, metadata):
     elif legacy_task == "voice_design":
         row["extra_body_json"] = '{"task_type":"VoiceDesign"}'
     row["prefix_caching"] = defaults.get("prefix_caching", "false")
-    row["run_name"] = f"legacy-3.5-{row['model']}-{row['task_type']}-{row['runtime_version']}-c{row['concurrency']}"
+    row["run_name"] = (
+        f"legacy-3.5-{row['model']}-{row['task_type']}-{row['runtime_version']}-c{row['concurrency']}"
+    )
     row["benchmark_run_id"] = r.get("json_file", "") or row["run_name"]
     row["notes"] = defaults.get("notes", "Imported from legacy benchmark CSV")
-    row["extra_json"] = jdump({
-        "legacy_task_type": legacy_task,
-        "legacy_modality": r.get("modality", ""),
-        "legacy_version": r.get("version", ""),
-        "json_file": r.get("json_file", ""),
-        "legacy_benchmark_tool": r.get("benchmark_tool", ""),
-    })
+    row["extra_json"] = jdump(
+        {
+            "legacy_task_type": legacy_task,
+            "legacy_modality": r.get("modality", ""),
+            "legacy_version": r.get("version", ""),
+            "json_file": r.get("json_file", ""),
+            "legacy_benchmark_tool": r.get("benchmark_tool", ""),
+        }
+    )
     return row
 
 
@@ -415,11 +610,17 @@ ASR_ALIASES = {
     "wer_ci_upper": ("wer_ci_upper", "wer_ci_high", "wer_ci_upper_95"),
     "rtfx": ("rtfx", "RTFx", "RTFX", "rtf_x"),
     "transcription_throughput_utterances_s": (
-        "transcription_throughput_utterances_s", "utterances_per_s",
-        "throughput_utterances_s", "transcription_throughput"),
+        "transcription_throughput_utterances_s",
+        "utterances_per_s",
+        "throughput_utterances_s",
+        "transcription_throughput",
+    ),
     "audio_input_duration_s_total": (
-        "audio_input_duration_s_total", "audio_duration_total_s",
-        "total_audio_duration_s", "audio_seconds"),
+        "audio_input_duration_s_total",
+        "audio_duration_total_s",
+        "total_audio_duration_s",
+        "audio_seconds",
+    ),
     "normalization": ("normalization", "normalizer", "text_normalization"),
     "timestamp_utc": ("timestamp_utc", "timestamp", "date"),
     "cluster": ("cluster", "cluster_name"),
@@ -464,9 +665,15 @@ def build_asr_row(r, path, metadata):
     row["input_modality"] = "audio"
     row["output_modality"] = "text"
     row["task_type"] = "asr_transcription"
-    row["benchmark_tool"] = pick(r, ASR_ALIASES["benchmark_tool"]) or defaults.get("benchmark_tool", "")
+    row["benchmark_tool"] = pick(r, ASR_ALIASES["benchmark_tool"]) or defaults.get(
+        "benchmark_tool", ""
+    )
     row["benchmark_tool_version"] = pick(r, ASR_ALIASES["benchmark_tool_version"])
-    row["load_generator"] = pick(r, ASR_ALIASES["load_generator"]) or row["benchmark_tool"] or defaults.get("load_generator", "")
+    row["load_generator"] = (
+        pick(r, ASR_ALIASES["load_generator"])
+        or row["benchmark_tool"]
+        or defaults.get("load_generator", "")
+    )
     row["dataset"] = pick(r, ASR_ALIASES["dataset"])
     row["dataset_split"] = pick(r, ASR_ALIASES["dataset_split"])
     row["language"] = pick(r, ASR_ALIASES["language"])
@@ -476,9 +683,11 @@ def build_asr_row(r, path, metadata):
     row["wer_ci_upper"] = fnum(pick(r, ASR_ALIASES["wer_ci_upper"]))
     row["rtfx"] = fnum(pick(r, ASR_ALIASES["rtfx"]))
     row["transcription_throughput_utterances_s"] = fnum(
-        pick(r, ASR_ALIASES["transcription_throughput_utterances_s"]))
+        pick(r, ASR_ALIASES["transcription_throughput_utterances_s"])
+    )
     row["audio_input_duration_s_total"] = fnum(
-        pick(r, ASR_ALIASES["audio_input_duration_s_total"]))
+        pick(r, ASR_ALIASES["audio_input_duration_s_total"])
+    )
     row["normalization"] = pick(r, ASR_ALIASES["normalization"])
     row["duration_s"] = fnum(pick(r, ASR_ALIASES["duration_s"]))
     row["successful_requests"] = row["num_utterances"]
@@ -492,7 +701,9 @@ def build_asr_row(r, path, metadata):
     row["run_name"] = f"asr-{model}-{row['dataset']}-{row['language']}"
     row["benchmark_run_id"] = row["run_name"]
     row["notes"] = defaults.get("notes", "Imported from ASR results")
-    row["extra_json"] = jdump({k: v for k, v in r.items() if k not in CANONICAL_COLUMNS})
+    row["extra_json"] = jdump(
+        {k: v for k, v in r.items() if k not in CANONICAL_COLUMNS}
+    )
     return row
 
 
@@ -518,16 +729,35 @@ def csv_value(v):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--omni-json", action="append", default=[], metavar="PATH",
-                    help="vLLM-Omni bench JSON file/dir/glob (repeatable)")
-    ap.add_argument("--legacy-csv", default="", help="Existing legacy benchmark_results.csv")
-    ap.add_argument("--asr-csv", action="append", default=[], help="ASR results CSV (repeatable)")
-    ap.add_argument("--asr-json", action="append", default=[], help="ASR results JSON (repeatable)")
-    ap.add_argument("--metadata-json", default="", help="Metadata defaults/pattern overrides")
+    ap.add_argument(
+        "--omni-json",
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="vLLM-Omni bench JSON file/dir/glob (repeatable)",
+    )
+    ap.add_argument(
+        "--legacy-csv", default="", help="Existing legacy benchmark_results.csv"
+    )
+    ap.add_argument(
+        "--asr-csv", action="append", default=[], help="ASR results CSV (repeatable)"
+    )
+    ap.add_argument(
+        "--asr-json", action="append", default=[], help="ASR results JSON (repeatable)"
+    )
+    ap.add_argument(
+        "--metadata-json", default="", help="Metadata defaults/pattern overrides"
+    )
     ap.add_argument("--output", default="datasets/omni/consolidated_dashboard_omni.csv")
-    ap.add_argument("--template", default="datasets/omni/consolidated_dashboard_omni_template.csv")
+    ap.add_argument(
+        "--template", default="datasets/omni/consolidated_dashboard_omni_template.csv"
+    )
     ap.add_argument("--include-calibration", action="store_true")
-    ap.add_argument("--strict", action="store_true", help="Exit nonzero if required fields are blank")
+    ap.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit nonzero if required fields are blank",
+    )
     args = ap.parse_args()
 
     metadata = load_metadata(args.metadata_json)
@@ -571,10 +801,14 @@ def main():
     deduped, seen = [], {}
     for row in rows:
         key = (
-            row.get("model", ""), row.get("task_type", ""),
-            row.get("runtime_version", ""), row.get("dataset", ""),
-            row.get("concurrency", ""), row.get("request_rate", ""),
-            row.get("run_name", ""), row.get("repetition", ""),
+            row.get("model", ""),
+            row.get("task_type", ""),
+            row.get("runtime_version", ""),
+            row.get("dataset", ""),
+            row.get("concurrency", ""),
+            row.get("request_rate", ""),
+            row.get("run_name", ""),
+            row.get("repetition", ""),
         )
         if key in seen:
             errors.append(f"duplicate row kept last: {key}")
@@ -586,8 +820,12 @@ def main():
             conc = int(float(row.get("concurrency") or 0))
         except ValueError:
             conc = 0
-        return (row.get("timestamp_utc", ""), row.get("model", ""),
-                row.get("task_type", ""), conc)
+        return (
+            row.get("timestamp_utc", ""),
+            row.get("model", ""),
+            row.get("task_type", ""),
+            conc,
+        )
 
     deduped.sort(key=sort_key)
 
@@ -596,12 +834,16 @@ def main():
         if parent:
             os.makedirs(parent, exist_ok=True)
     with open(args.output, "w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=CANONICAL_COLUMNS, extrasaction="ignore", lineterminator="\n")
+        writer = csv.DictWriter(
+            f, fieldnames=CANONICAL_COLUMNS, extrasaction="ignore", lineterminator="\n"
+        )
         writer.writeheader()
         for row in deduped:
             writer.writerow({k: csv_value(row.get(k, "")) for k in CANONICAL_COLUMNS})
     with open(args.template, "w", newline="") as f:
-        csv.DictWriter(f, fieldnames=CANONICAL_COLUMNS, lineterminator="\n").writeheader()
+        csv.DictWriter(
+            f, fieldnames=CANONICAL_COLUMNS, lineterminator="\n"
+        ).writeheader()
 
     required_blank = Counter()
     for row in deduped:

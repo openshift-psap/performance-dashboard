@@ -42,7 +42,11 @@ def test_template_and_sample_schema():
     rows = _read_csv(SAMPLE)
     assert len(rows) == 4
     assert list(rows[0]) == header
-    assert {row["task_type"] for row in rows} == {"voice_clone", "asr_transcription", "text_to_text"}
+    assert {row["task_type"] for row in rows} == {
+        "voice_clone",
+        "asr_transcription",
+        "text_to_text",
+    }
     assert {row["load_generator"] for row in rows} == {
         "vllm-omni-bench-serve",
         "",
@@ -55,7 +59,8 @@ def test_template_and_sample_schema():
     audio_guidellm = [
         row
         for row in rows
-        if row["task_type"] == "asr_transcription" and row["load_generator"] == "guidellm"
+        if row["task_type"] == "asr_transcription"
+        and row["load_generator"] == "guidellm"
     ]
     assert len(audio_guidellm) == 1
     assert audio_guidellm[0]["input_modality"] == "audio"

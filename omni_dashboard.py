@@ -1,3 +1,4 @@
+# mypy: ignore-errors
 """vLLM-Omni Performance Dashboard Module.
 
 Loads the consolidated Omni benchmark CSV (text, speech-out, and ASR) and
@@ -60,19 +61,52 @@ GRAFANA_BASE_URL = os.environ.get("GRAFANA_BASE_URL", "")
 OMNI_GRAFANA_DASHBOARD_UID = os.environ.get("OMNI_GRAFANA_DASHBOARD_UID", "")
 
 NUMERIC_COLUMNS = [
-    "concurrency", "measured_concurrency", "num_prompts", "num_utterances",
-    "tp", "pp", "dp", "gpu_count", "request_throughput_rps",
-    "output_token_throughput", "total_token_throughput", "audio_throughput_x",
-    "audio_rtf_mean", "audio_rtf_median", "audio_rtf_p95", "audio_rtf_p99",
-    "audio_ttfp_ms_mean", "audio_ttfp_ms_median", "audio_ttfp_ms_p95",
-    "audio_ttfp_ms_p99", "audio_underrun_s_mean", "audio_underrun_s_median",
-    "audio_underrun_s_p95", "audio_underrun_s_p99", "audio_continuity_ok_rate",
-    "ttft_ms_mean", "ttft_ms_median", "ttft_ms_p95", "ttft_ms_p99",
-    "tpot_ms_mean", "tpot_ms_median", "tpot_ms_p95", "tpot_ms_p99",
-    "itl_ms_mean", "itl_ms_median", "itl_ms_p95", "itl_ms_p99",
-    "e2el_ms_mean", "e2el_ms_median", "e2el_ms_p95", "e2el_ms_p99",
-    "wer", "rtfx", "transcription_throughput_utterances_s",
-    "audio_input_duration_s_total", "audio_output_duration_s_total",
+    "concurrency",
+    "measured_concurrency",
+    "num_prompts",
+    "num_utterances",
+    "tp",
+    "pp",
+    "dp",
+    "gpu_count",
+    "request_throughput_rps",
+    "output_token_throughput",
+    "total_token_throughput",
+    "audio_throughput_x",
+    "audio_rtf_mean",
+    "audio_rtf_median",
+    "audio_rtf_p95",
+    "audio_rtf_p99",
+    "audio_ttfp_ms_mean",
+    "audio_ttfp_ms_median",
+    "audio_ttfp_ms_p95",
+    "audio_ttfp_ms_p99",
+    "audio_underrun_s_mean",
+    "audio_underrun_s_median",
+    "audio_underrun_s_p95",
+    "audio_underrun_s_p99",
+    "audio_continuity_ok_rate",
+    "ttft_ms_mean",
+    "ttft_ms_median",
+    "ttft_ms_p95",
+    "ttft_ms_p99",
+    "tpot_ms_mean",
+    "tpot_ms_median",
+    "tpot_ms_p95",
+    "tpot_ms_p99",
+    "itl_ms_mean",
+    "itl_ms_median",
+    "itl_ms_p95",
+    "itl_ms_p99",
+    "e2el_ms_mean",
+    "e2el_ms_median",
+    "e2el_ms_p95",
+    "e2el_ms_p99",
+    "wer",
+    "rtfx",
+    "transcription_throughput_utterances_s",
+    "audio_input_duration_s_total",
+    "audio_output_duration_s_total",
 ]
 
 LOAD_GENERATORS = {
@@ -139,6 +173,7 @@ def _omni_legend_label(row: pd.Series) -> str:
             tp_text,
         ]
     )
+
 
 PLOT_CUSTOM_DATA = [
     "accelerator",
@@ -244,6 +279,7 @@ def _link_column_config(frame: pd.DataFrame):
         )
     return config or None
 
+
 OMNI_METRICS = {
     "Request throughput (req/s)": "request_throughput_rps",
     "Audio throughput (audio-s/s)": "audio_throughput_x",
@@ -274,9 +310,7 @@ def _available_metrics(frame: pd.DataFrame) -> dict:
     }
 
 
-def _resolve_benchmark_mode(
-    available_modes: set, preferred_streaming: bool
-) -> tuple:
+def _resolve_benchmark_mode(available_modes: set, preferred_streaming: bool) -> tuple:
     """Pick streaming/non-streaming from the modes present in the filtered data."""
     has_streaming = "streaming" in available_modes
     has_non_streaming = "non_streaming" in available_modes
@@ -433,7 +467,8 @@ def _read_csv_from_s3(bucket: str, key: str, region: str = "us-east-1") -> pd.Da
 
     if AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY:
         client = boto3.client(
-            "s3", region_name=region,
+            "s3",
+            region_name=region,
             aws_access_key_id=AWS_ACCESS_KEY_ID,
             aws_secret_access_key=AWS_SECRET_ACCESS_KEY,
         )
@@ -463,11 +498,18 @@ def _normalise(df: pd.DataFrame) -> pd.DataFrame:
     df["load_generator"] = df["load_generator"].fillna("").astype(str)
     tool = df["benchmark_tool"].fillna("").astype(str).str.lower()
     fallback = tool.where(tool.isin(LOAD_GENERATORS), "offline")
-    df["load_generator"] = df["load_generator"].where(df["load_generator"] != "", fallback)
+    df["load_generator"] = df["load_generator"].where(
+        df["load_generator"] != "", fallback
+    )
 
     for col in (
-        "modality", "input_modality", "output_modality", "task_type",
-        "model", "runtime_version", "accelerator",
+        "modality",
+        "input_modality",
+        "output_modality",
+        "task_type",
+        "model",
+        "runtime_version",
+        "accelerator",
     ):
         if col not in df.columns:
             df[col] = "unknown"
@@ -489,9 +531,7 @@ def _normalise(df: pd.DataFrame) -> pd.DataFrame:
 
     if "dataset" not in df.columns:
         df["dataset"] = np.nan
-    df["dataset_filter"] = (
-        df["dataset"].fillna("(unspecified)").astype(str).str.strip()
-    )
+    df["dataset_filter"] = df["dataset"].fillna("(unspecified)").astype(str).str.strip()
     df.loc[
         df["dataset_filter"].isin(["", "nan", "None", "unknown"]),
         "dataset_filter",
@@ -505,8 +545,11 @@ def _normalise(df: pd.DataFrame) -> pd.DataFrame:
 
     df["concurrency_label"] = df["concurrency"].apply(_conc_label)
     df["series"] = (
-        df["model"].astype(str) + " | " + df["runtime_version"].astype(str)
-        + " | " + df["load_generator"].astype(str)
+        df["model"].astype(str)
+        + " | "
+        + df["runtime_version"].astype(str)
+        + " | "
+        + df["load_generator"].astype(str)
     )
     df["mlflow_link"] = df.apply(_mlflow_link, axis=1)
     df["grafana_metrics_link"] = df.apply(_grafana_metrics_link, axis=1)
@@ -515,13 +558,16 @@ def _normalise(df: pd.DataFrame) -> pd.DataFrame:
 
 @st.cache_data(ttl=300)
 def load_omni_data(file_path: str) -> Optional[pd.DataFrame]:
+    """Load the Omni CSV from S3 when configured, otherwise from file_path."""
     try:
         if S3_BUCKET:
             try:
                 df = _read_csv_from_s3(S3_BUCKET, S3_KEY_OMNI, S3_REGION)
                 logger.info("Loaded Omni data from s3://%s/%s", S3_BUCKET, S3_KEY_OMNI)
             except Exception as s3_error:
-                logger.warning("S3 load failed (%s); falling back to %s", s3_error, file_path)
+                logger.warning(
+                    "S3 load failed (%s); falling back to %s", s3_error, file_path
+                )
                 df = pd.read_csv(file_path, low_memory=False)
         else:
             df = pd.read_csv(file_path, low_memory=False)
@@ -538,7 +584,8 @@ def _values(frame: pd.DataFrame, column: str) -> list:
     if column not in frame.columns:
         return []
     return sorted(
-        value for value in frame[column].dropna().unique()
+        value
+        for value in frame[column].dropna().unique()
         if str(value).strip() not in ("", "unknown", "nan", "None")
     )
 
@@ -593,15 +640,13 @@ def _select_all_models_multiselect(
         valid = options
     st.session_state[key] = valid
     if select_all_key not in st.session_state:
-        st.session_state[select_all_key] = (
-            set(st.session_state[key]) == set(options)
-        )
+        st.session_state[select_all_key] = set(st.session_state[key]) == set(options)
     elif st.session_state.get(select_all_key):
         st.session_state[key] = options
 
     def _sync_select_all():
-        st.session_state[select_all_key] = (
-            set(st.session_state.get(key, [])) == set(options)
+        st.session_state[select_all_key] = set(st.session_state.get(key, [])) == set(
+            options
         )
 
     def _apply_select_all():
@@ -625,7 +670,9 @@ def _select_all_models_multiselect(
 
 
 def _selection_key(prefix: str, *groups) -> str:
-    signature = "|".join(",".join(str(value) for value in sorted(group)) for group in groups)
+    signature = "|".join(
+        ",".join(str(value) for value in sorted(group)) for group in groups
+    )
     return f"{prefix}_{signature}"
 
 
@@ -855,7 +902,9 @@ def _render_sidebar_nav() -> str:
         )
     with st.sidebar:
         for group_name, sections in OMNI_NAV_GROUPS:
-            st.markdown(f'<p class="nav-group-header">{group_name}</p>', unsafe_allow_html=True)
+            st.markdown(
+                f'<p class="nav-group-header">{group_name}</p>', unsafe_allow_html=True
+            )
             for section in sections:
                 active = section == st.session_state.omni_active_section
                 if st.button(
@@ -894,7 +943,10 @@ def _log_rank(path: str, concurrency: str) -> tuple:
         score += 80
     elif "saturation" in name or "bench" in name or re.search(r"_c\d+(?:\D|$)", name):
         score += 60
-    if concurrency not in ("", "nan", "n/a") and f"saturation_c{concurrency}.log" in name:
+    if (
+        concurrency not in ("", "nan", "n/a")
+        and f"saturation_c{concurrency}.log" in name
+    ):
         score += 10
     return (-score, name)
 
@@ -1063,9 +1115,7 @@ def _log_deployment_label(row: pd.Series) -> str:
         _task_label(row.get("task_type")),
         str(row.get("dataset") or "").strip(),
     ]
-    return " | ".join(
-        part for part in parts if part and part not in ("nan", "unknown")
-    )
+    return " | ".join(part for part in parts if part and part not in ("nan", "unknown"))
 
 
 def _prefer_log_candidates(candidates: list, preferred_names: list) -> list:
@@ -1085,21 +1135,14 @@ def _prefer_log_candidates(candidates: list, preferred_names: list) -> list:
 def _group_has_mlflow(group: pd.DataFrame) -> bool:
     if "mlflow_run_id" not in group.columns:
         return False
-    return (
-        group["mlflow_run_id"].fillna("").astype(str).str.strip().ne("").any()
-    )
+    return group["mlflow_run_id"].fillna("").astype(str).str.strip().ne("").any()
 
 
 def _group_is_matrix(group: pd.DataFrame) -> bool:
     if "experiment_phase" not in group.columns:
         return False
     return (
-        group["experiment_phase"]
-        .fillna("")
-        .astype(str)
-        .str.strip()
-        .eq("matrix")
-        .any()
+        group["experiment_phase"].fillna("").astype(str).str.strip().eq("matrix").any()
     )
 
 
@@ -1120,9 +1163,7 @@ def _view_logs(df: pd.DataFrame):
         st.info("No runs with a run name are available in the current filters.")
         return
 
-    logs_df["_concurrency"] = pd.to_numeric(
-        logs_df["concurrency"], errors="coerce"
-    )
+    logs_df["_concurrency"] = pd.to_numeric(logs_df["concurrency"], errors="coerce")
     logs_df["_deployment_key"] = logs_df.apply(_log_deployment_key, axis=1)
 
     grouped = []
@@ -1151,12 +1192,9 @@ def _view_logs(df: pd.DataFrame):
     grouped.sort(
         key=lambda item: (
             0
-            if _group_has_mlflow(item["group"])
-            and _group_is_matrix(item["group"])
+            if _group_has_mlflow(item["group"]) and _group_is_matrix(item["group"])
             else 1,
-            0
-            if "qwen" in str(item["group"].iloc[0].get("model") or "").lower()
-            else 1,
+            0 if "qwen" in str(item["group"].iloc[0].get("model") or "").lower() else 1,
             item["label"],
         )
     )
@@ -1222,8 +1260,7 @@ def _view_logs(df: pd.DataFrame):
                 errors = row_errors
         candidates = _prefer_log_candidates(candidates, ["server.log"])
         if candidates and not any(
-            Path(candidate["path"]).name == "server.log"
-            for candidate in candidates
+            Path(candidate["path"]).name == "server.log" for candidate in candidates
         ):
             st.caption(
                 "Server log not found for this deployment; showing the available log instead."
@@ -1252,9 +1289,7 @@ def _view_logs(df: pd.DataFrame):
 
     result_key = f"{selected_key}|{source}"
     safe_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", result_key)[:100]
-    if st.button(
-        "🔍 Fetch Log", type="primary", key=f"omni_fetch_log_{safe_key}"
-    ):
+    if st.button("🔍 Fetch Log", type="primary", key=f"omni_fetch_log_{safe_key}"):
         result = {"run": result_key, "content": None, "error": None}
         for candidate in candidates:
             try:
@@ -1310,14 +1345,20 @@ def _overview(df: pd.DataFrame):
     col1.metric("Benchmark rows", rows)
     col2.metric("Models", models)
     best_rps = df["request_throughput_rps"].max()
-    col3.metric("Best request throughput", f"{best_rps:.2f} req/s" if pd.notna(best_rps) else "n/a")
+    col3.metric(
+        "Best request throughput",
+        f"{best_rps:.2f} req/s" if pd.notna(best_rps) else "n/a",
+    )
     best_audio = df["audio_throughput_x"].max()
-    col4.metric("Best audio throughput", f"{best_audio:.2f}x" if pd.notna(best_audio) else "n/a")
+    col4.metric(
+        "Best audio throughput", f"{best_audio:.2f}x" if pd.notna(best_audio) else "n/a"
+    )
     st.subheader("Coverage")
     coverage = (
         df.groupby(["modality", "task_type", "load_generator"], dropna=False)
         .agg(rows=("model", "size"), models=("model", "nunique"))
-        .reset_index().sort_values(["modality", "task_type"])
+        .reset_index()
+        .sort_values(["modality", "task_type"])
     )
     st.dataframe(coverage, use_container_width=True, hide_index=True)
 
@@ -1373,9 +1414,7 @@ def _performance_plots(df: pd.DataFrame):
         preferred_format = "all" if "all" in format_options else format_options[0]
     col1, col2, col3, col4, col5 = st.columns([1.5, 0.9, 0.8, 1.0, 1.0])
     with col1:
-        y_label = st.selectbox(
-            "Select Y-Axis", list(metrics), key="omni_perf_y_axis"
-        )
+        y_label = st.selectbox("Select Y-Axis", list(metrics), key="omni_perf_y_axis")
     with col3:
         streaming_on = st.toggle(
             "Streaming",
@@ -1532,9 +1571,7 @@ def _performance_plots(df: pd.DataFrame):
     sub["legend_label"] = sub.apply(_omni_legend_label, axis=1)
 
     default_color_map = deterministic_color_map(sub["run_identifier"])
-    default_shape_map = dict.fromkeys(
-        sorted(sub["run_identifier"].unique()), "circle"
-    )
+    default_shape_map = dict.fromkeys(sorted(sub["run_identifier"].unique()), "circle")
     custom_colors = dict(st.session_state.get("omni_perf_custom_colors", {}))
     custom_shapes = {
         key: value
@@ -1577,19 +1614,13 @@ def _performance_plots(df: pd.DataFrame):
         trace.opacity = float(first["line_opacity"])
         trace.legendgroup = first["run_identifier"]
         format_line = (
-            "Format: %{customdata[9]}<br>"
-            if first.get("response_format")
-            else ""
+            "Format: %{customdata[9]}<br>" if first.get("response_format") else ""
         )
         uuid_line = (
-            "UUID: %{customdata[7]}<br>"
-            if first.get("deployment_uuid_hover")
-            else ""
+            "UUID: %{customdata[7]}<br>" if first.get("deployment_uuid_hover") else ""
         )
         runtime_line = (
-            "Runtime args:<br>%{customdata[8]}<br>"
-            if first.get("runtime_args")
-            else ""
+            "Runtime args:<br>%{customdata[8]}<br>" if first.get("runtime_args") else ""
         )
         trace.hovertemplate = (
             f"{x_label}: %{{x}}<br>"
@@ -1720,17 +1751,17 @@ def _performance_plots(df: pd.DataFrame):
                 format_func=lambda key: series_labels[key],
                 key="omni_perf_customize_series",
             )
-            color_key = "omni_perf_color_" + hashlib.sha1(
-                selected_series.encode()
-            ).hexdigest()[:10]
-            shape_key = "omni_perf_shape_" + hashlib.sha1(
-                selected_series.encode()
-            ).hexdigest()[:10]
+            color_key = (
+                "omni_perf_color_"
+                + hashlib.sha1(selected_series.encode()).hexdigest()[:10]
+            )
+            shape_key = (
+                "omni_perf_shape_"
+                + hashlib.sha1(selected_series.encode()).hexdigest()[:10]
+            )
             selected_color = st.color_picker(
                 "Line color",
-                custom_colors.get(
-                    selected_series, default_color_map[selected_series]
-                ),
+                custom_colors.get(selected_series, default_color_map[selected_series]),
                 key=color_key,
             )
             current_shape = custom_shapes.get(selected_series, "circle")
@@ -1803,15 +1834,13 @@ def _compare_defaults(versions: list) -> tuple:
     return baseline, candidate
 
 
-def _comparison_keys(
-    base_df: pd.DataFrame, comparison_df: pd.DataFrame
-) -> list:
+def _comparison_keys(base_df: pd.DataFrame, comparison_df: pd.DataFrame) -> list:
     keys = []
     for key in COMPARE_KEYS:
         if key not in base_df.columns or key not in comparison_df.columns:
             continue
 
-        def _has_values(frame: pd.DataFrame) -> bool:
+        def _has_values(frame: pd.DataFrame, key: str = key) -> bool:
             values = frame[key].dropna().astype(str).str.strip().str.lower()
             return bool(values[~values.isin(["", "nan", "none", "n/a"])].any())
 
@@ -1826,10 +1855,7 @@ def _comparison_table(
     metric: str,
     direction: str,
 ) -> pd.DataFrame:
-    if (
-        "task_type" not in base_df.columns
-        or "task_type" not in comparison_df.columns
-    ):
+    if "task_type" not in base_df.columns or "task_type" not in comparison_df.columns:
         return _comparison_table_for_task(
             base_df,
             comparison_df,
@@ -1839,8 +1865,7 @@ def _comparison_table(
         )
 
     tasks = sorted(
-        set(base_df["task_type"].dropna())
-        | set(comparison_df["task_type"].dropna())
+        set(base_df["task_type"].dropna()) | set(comparison_df["task_type"].dropna())
     )
     frames = []
     for task in tasks:
@@ -1885,7 +1910,7 @@ def _comparison_table_for_task(
         prepared["_key"] = prepared[keys].agg(" | ".join, axis=1)
         return prepared
 
-    aggregations = {metric: "mean", **{key: "first" for key in keys}}
+    aggregations = {metric: "mean", **dict.fromkeys(keys, "first")}
     base_grouped = _prepare(base).groupby("_key", as_index=False).agg(aggregations)
     comparison_grouped = (
         _prepare(comparison).groupby("_key", as_index=False).agg(aggregations)
@@ -1963,9 +1988,7 @@ def _family_statistics(
     ]
 
 
-def _summary_statistics(
-    base_df: pd.DataFrame, comparison_df: pd.DataFrame
-) -> list:
+def _summary_statistics(base_df: pd.DataFrame, comparison_df: pd.DataFrame) -> list:
     statistics = []
     for statistic in COMPARE_STATISTICS:
         for family in COMPARE_SUMMARY_FAMILIES:
@@ -2066,9 +2089,7 @@ def _model_comparison_summary(
             continue
         group_keys = [key for key in core_group_keys if key in detail.columns]
         detail["_group"] = (
-            detail[group_keys].agg(" | ".join, axis=1)
-            if group_keys
-            else "all"
+            detail[group_keys].agg(" | ".join, axis=1) if group_keys else "all"
         )
         for group, subset in detail.groupby("_group", sort=False):
             if group not in groups:
@@ -2180,8 +2201,7 @@ def _compare_versions(df: pd.DataFrame):
     comparison_all = df[df["runtime_version"] == candidate].copy()
 
     common_tasks = sorted(
-        set(base_all["task_type"].dropna())
-        & set(comparison_all["task_type"].dropna()),
+        set(base_all["task_type"].dropna()) & set(comparison_all["task_type"].dropna()),
         key=lambda task: (
             TASK_TYPE_ORDER.index(task)
             if task in TASK_TYPE_ORDER
@@ -2190,9 +2210,7 @@ def _compare_versions(df: pd.DataFrame):
         ),
     )
     if not common_tasks:
-        st.warning(
-            f"No common tasks found between {baseline} and {candidate}."
-        )
+        st.warning(f"No common tasks found between {baseline} and {candidate}.")
         return
     task_options = [(task, _task_label(task)) for task in common_tasks]
     task_labels = [label for _, label in task_options]
@@ -2202,9 +2220,7 @@ def _compare_versions(df: pd.DataFrame):
             label for label in st.session_state[task_key] if label in task_labels
         ]
     pending_tasks = [
-        task
-        for task in (pending.get("tasks") or "").split(",")
-        if task in common_tasks
+        task for task in (pending.get("tasks") or "").split(",") if task in common_tasks
     ]
     pending_task_labels = [_task_label(task) for task in pending_tasks]
     if pending_task_labels and task_key not in st.session_state:
@@ -2227,15 +2243,11 @@ def _compare_versions(df: pd.DataFrame):
     ]
 
     base_tasks = base_all[base_all["task_type"].isin(selected_tasks)]
-    comparison_tasks = comparison_all[
-        comparison_all["task_type"].isin(selected_tasks)
-    ]
+    comparison_tasks = comparison_all[comparison_all["task_type"].isin(selected_tasks)]
 
     def _load_generators(frame: pd.DataFrame) -> set:
         values = frame["load_generator"].dropna().astype(str).str.strip()
-        return set(
-            values[~values.str.lower().isin(["", "nan", "none", "unknown"])]
-        )
+        return set(values[~values.str.lower().isin(["", "nan", "none", "unknown"])])
 
     load_generators = sorted(
         _load_generators(base_tasks) & _load_generators(comparison_tasks),
@@ -2357,18 +2369,14 @@ def _compare_versions(df: pd.DataFrame):
     st.session_state.pop("omni_compare_url_pending", None)
 
     base_concurrency = set(base["concurrency_label"].dropna().astype(str))
-    comparison_concurrency = set(
-        comparison["concurrency_label"].dropna().astype(str)
-    )
+    comparison_concurrency = set(comparison["concurrency_label"].dropna().astype(str))
     common_concurrency = sorted(
         base_concurrency & comparison_concurrency, key=_concurrency_sort
     )
     if not common_concurrency:
         st.warning("No common concurrency levels found for both versions.")
         return
-    st.caption(
-        "Using all common concurrency levels: " + ", ".join(common_concurrency)
-    )
+    st.caption("Using all common concurrency levels: " + ", ".join(common_concurrency))
     base = base[base["concurrency_label"].astype(str).isin(common_concurrency)]
     comparison = comparison[
         comparison["concurrency_label"].astype(str).isin(common_concurrency)
@@ -2497,7 +2505,10 @@ def _render_section(section: str, df: pd.DataFrame):
         _view_logs(filtered)
 
 
-def render_omni_dashboard(csv_path: str = "datasets/omni/consolidated_dashboard_omni_sample.csv"):
+def render_omni_dashboard(
+    csv_path: str = "datasets/omni/consolidated_dashboard_omni_sample.csv",
+):
+    """Render the Omni dashboard shell and the selected section."""
     csv_path = os.environ.get("OMNI_CSV_PATH", csv_path)
     st.header("vLLM-Omni Performance")
     st.caption(

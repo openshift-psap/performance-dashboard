@@ -199,6 +199,7 @@ def pick(*values):
 
 
 def load_json(path):
+    """Load a JSON file, returning an empty dict on failure."""
     if not path or not os.path.isfile(path):
         return {}
     try:
@@ -209,6 +210,7 @@ def load_json(path):
 
 
 def read_csv_rows(path):
+    """Read a CSV file into a list of dictionaries."""
     if not os.path.isfile(path):
         return []
     with open(path, encoding="utf-8", newline="") as handle:
@@ -280,6 +282,7 @@ def concurrency_str(value):
 
 
 def normalize_task_type(value):
+    """Normalize legacy task names to the dashboard names."""
     text = as_text(value)
     if text == "custom_voice":
         return "default_voice"
@@ -287,6 +290,7 @@ def normalize_task_type(value):
 
 
 def map_endpoint(value):
+    """Map a bench backend name to its HTTP endpoint."""
     text = as_text(value)
     mapping = {"openai-audio-speech": "/v1/audio/speech"}
     if text in mapping:
@@ -297,6 +301,7 @@ def map_endpoint(value):
 
 
 def short_window_flag(duration_text):
+    """Return true when a run is shorter than the steady-state window."""
     try:
         return "true" if float(duration_text) < 30 else "false"
     except (TypeError, ValueError):
@@ -331,10 +336,12 @@ def normalize_timestamp(value, fallback_path):
 
 
 def strip_image_digest(image):
+    """Return an image reference without its sha256 digest."""
     return re.split(r"@sha256:", as_text(image), maxsplit=1)[0]
 
 
 def response_format_from_extra_body(extra_body):
+    """Return response_format from an extra-body JSON object or string."""
     if isinstance(extra_body, str):
         if not extra_body.strip():
             return ""
@@ -395,6 +402,7 @@ def continuity_ok_rate(log_path):
 
 
 def stage_value(mapping, index):
+    """Return a stage value by index or natural key order."""
     if not isinstance(mapping, dict) or not mapping:
         return ""
     for key in (str(index), index):
@@ -436,6 +444,7 @@ def apply_stages(row, data):
 
 
 def apply_metrics(row, data, source_row, group):
+    """Copy outcome metrics from the bench JSON or source CSV."""
     fallback = R35_METRICS if group == "3.5" else RATH_METRICS
     for column, data_key in D_METRICS.items():
         source_key = fallback.get(column) if source_row else None
@@ -447,6 +456,7 @@ def apply_metrics(row, data, source_row, group):
 
 
 def apply_audio_output(row, data, group, log_path, sample_rate, response_format):
+    """Populate audio-output format and coverage fields."""
     row["audio_frames_total"] = (
         "" if group == "3.5" else as_text(data.get("total_audio_frames"))
     )
@@ -470,6 +480,7 @@ def apply_audio_output(row, data, group, log_path, sample_rate, response_format)
 
 
 def build_notes(group, response_format_inferred, short_window):
+    """Build the short notes string for a row."""
     notes = []
     if response_format_inferred:
         notes.append("response_format inferred")
@@ -479,6 +490,7 @@ def build_notes(group, response_format_inferred, short_window):
 
 
 def new_row(header):
+    """Create an empty row with the canonical columns."""
     return dict.fromkeys(header, "")
 
 
@@ -496,6 +508,7 @@ def match_pattern(patterns, recipe_root, absolute_path):
 
 
 def dataset_for_task(task_type):
+    """Return the default dataset for a task type."""
     if task_type == "voice_clone":
         return "seed-tts"
     if task_type == "default_voice":
@@ -504,12 +517,14 @@ def dataset_for_task(task_type):
 
 
 def locale_for(dataset, task_type):
+    """Return the locale filter for a dataset and task."""
     if dataset == "seed-tts" and task_type == "voice_clone":
         return "en"
     return ""
 
 
 def tokenizer_override(model, tokenizer_id):
+    """Return whether the bench tokenizer differs from the model."""
     model_text = as_text(model)
     tokenizer_text = as_text(tokenizer_id)
     if model_text and tokenizer_text and model_text != tokenizer_text:
@@ -523,6 +538,7 @@ def tokenizer_override(model, tokenizer_id):
 
 
 def build_35(recipe_root, header):
+    """Build rows from the 3.5 legacy CSV and raw JSONs."""
     rows = []
     for source_row in read_csv_rows(os.path.join(recipe_root, Q35_CSV)):
         model = as_text(source_row.get("model"))
@@ -612,6 +628,7 @@ def build_35(recipe_root, header):
 
 
 def build_36(recipe_root, header):
+    """Build rows from the 3.6 base CI and saturation JSONs."""
     metadata = load_json(os.path.join(recipe_root, Q36_META))
     defaults = metadata.get("defaults", {})
     patterns = metadata.get("patterns", [])
@@ -741,6 +758,7 @@ def build_36(recipe_root, header):
 
 
 def build_athena(recipe_root, header, mlflow_index=None):
+    """Build rows from the Athena matrix CSV and cell artifacts."""
     metadata = load_json(os.path.join(recipe_root, ATHENA_META))
     defaults = metadata.get("defaults", {})
     patterns = metadata.get("patterns", [])
@@ -894,14 +912,17 @@ def build_athena(recipe_root, header, mlflow_index=None):
 
 
 def dashboard_repo_root():
+    """Return the dashboard repository root."""
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def usage():
+    """Return the CLI usage text."""
     return __doc__.strip()
 
 
 def parse_args(argv):
+    """Parse command-line arguments into paths."""
     recipe_root = DEFAULT_RECIPE_ROOT
     output = ""
     template = ""
@@ -962,6 +983,7 @@ def parse_args(argv):
 
 
 def read_header(template_path):
+    """Read the canonical header from the template CSV."""
     if not os.path.isfile(template_path):
         raise SystemExit(f"Template not found: {template_path}")
     with open(template_path, encoding="utf-8", newline="") as handle:
@@ -973,6 +995,7 @@ def read_header(template_path):
 
 
 def main(argv):
+    """Build the CSV and print a validation summary."""
     recipe_root, output_path, template_path, mlflow_runs_json = parse_args(argv)
     header = read_header(template_path)
     if len(header) != 77:

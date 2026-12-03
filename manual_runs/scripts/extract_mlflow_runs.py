@@ -48,7 +48,9 @@ def utc_now() -> str:
 def ms_to_utc(value: int | None) -> str:
     if not value:
         return ""
-    return datetime.fromtimestamp(value / 1000, tz=timezone.utc).isoformat(timespec="seconds")
+    return datetime.fromtimestamp(value / 1000, tz=timezone.utc).isoformat(
+        timespec="seconds"
+    )
 
 
 def safe_dirname(run_name: str, run_id: str) -> str:
@@ -143,7 +145,9 @@ def main() -> int:
         "--status", choices=["RUNNING", "SCHEDULED", "FINISHED", "FAILED", "KILLED"]
     )
     parser.add_argument(
-        "--order-by", default="attributes.start_time DESC", help="MLflow order_by clause."
+        "--order-by",
+        default="attributes.start_time DESC",
+        help="MLflow order_by clause.",
     )
     parser.add_argument("--max-results", type=int, default=500)
     parser.add_argument("--limit", type=int, help="Cap the number of selected runs.")
@@ -163,7 +167,9 @@ def main() -> int:
         "--skip-artifacts", action="store_true", help="Write run metadata only."
     )
     parser.add_argument(
-        "--dry-run", action="store_true", help="Select and list artifacts without writing."
+        "--dry-run",
+        action="store_true",
+        help="Select and list artifacts without writing.",
     )
     parser.add_argument(
         "--insecure",
@@ -195,7 +201,10 @@ def main() -> int:
     try:
         from mlflow.tracking import MlflowClient
     except ImportError:
-        print("mlflow is not installed. Install it with: pip install mlflow", file=sys.stderr)
+        print(
+            "mlflow is not installed. Install it with: pip install mlflow",
+            file=sys.stderr,
+        )
         return 2
 
     username = os.environ.get("MLFLOW_TRACKING_USERNAME")
@@ -236,7 +245,11 @@ def main() -> int:
             ]
             print(f"\n{run.info.run_name} ({run.info.run_id})")
             for item in files:
-                size = f"{item.file_size} B" if item.file_size is not None else "size unknown"
+                size = (
+                    f"{item.file_size} B"
+                    if item.file_size is not None
+                    else "size unknown"
+                )
                 print(f"  {item.path}  ({size})")
         return 0
 
@@ -285,7 +298,11 @@ def main() -> int:
     }
 
     for run in runs:
-        run_dir = output_dir / "artifacts" / safe_dirname(run.info.run_name or "", run.info.run_id)
+        run_dir = (
+            output_dir
+            / "artifacts"
+            / safe_dirname(run.info.run_name or "", run.info.run_id)
+        )
         run_entry = {
             "run_id": run.info.run_id,
             "run_name": run.info.run_name or "",
