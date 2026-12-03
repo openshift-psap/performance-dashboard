@@ -143,6 +143,7 @@ PLOT_CUSTOM_DATA = [
     "num_prompts",
     "deployment_uuid_hover",
     "runtime_args_hover",
+    "response_format_label",
 ]
 
 # Default Filtered Data view. The full row stays available via the CSV download
@@ -154,6 +155,7 @@ OMNI_DISPLAY_COLUMNS = [
     "profile",
     "task_type",
     "dataset",
+    "response_format",
     "concurrency",
     "num_prompts",
     "audio_ttfp_ms_p95",
@@ -374,6 +376,7 @@ COMPARE_KEYS = [
     "load_generator",
     "tp",
     "accelerator",
+    "response_format",
 ]
 COMPARE_FLAT_THRESHOLD_PCT = 1.0
 
@@ -1309,7 +1312,24 @@ def _performance_plots(df: pd.DataFrame):
     if not metrics:
         st.warning("No metrics with data are available for the current filters.")
         return
-    col1, col2, col3, col4 = st.columns([1.6, 1, 0.8, 1.1])
+    format_values = set()
+    if "response_format" in df.columns:
+        format_values = {
+            str(value).strip().lower()
+            for value in df["response_format"].dropna().unique()
+            if str(value).strip()
+        }
+    format_options = ["all"] + [
+        value
+        for value in ("wav", "pcm", "mp3", "flac", "opus")
+        if value in format_values
+    ]
+    format_key = "omni_perf_response_format"
+    format_param = _query_first("omni_response_format")
+    preferred_format = st.session_state.get(format_key, format_param or "all")
+    if preferred_format not in format_options:
+        preferred_format = "all" if "all" in format_options else format_options[0]
+    col1, col2, col3, col4, col5 = st.columns([1.5, 0.9, 0.8, 1.0, 1.0])
     with col1:
         y_label = st.selectbox(
             "Select Y-Axis", list(metrics), key="omni_perf_y_axis"
@@ -1321,12 +1341,30 @@ def _performance_plots(df: pd.DataFrame):
             help="Show streaming results (on) or non-streaming results (off).",
         )
     with col4:
+        response_format = st.selectbox(
+            "Response format",
+            format_options,
+            index=format_options.index(preferred_format),
+            format_func=lambda value: "All" if value == "all" else value.upper(),
+            key=format_key,
+            help=(
+                "WAV and PCM are only comparable at the same model/version, N, "
+                "concurrency, streaming mode, and 24 kHz sample rate. WAV is PCM "
+                "plus a header; format handling can add overhead."
+            ),
+        )
+    with col5:
         include_legacy = st.toggle(
             "Include 3.5 legacy (N=100)",
             value=False,
             key="omni_perf_include_legacy",
             help="3.5 legacy runs used N=100; the 3.6 matrix uses N=1000.",
         )
+    if response_format != "all":
+        if _query_first("omni_response_format") != response_format:
+            st.query_params["omni_response_format"] = response_format
+    elif "omni_response_format" in st.query_params:
+        del st.query_params["omni_response_format"]
     if "streaming" in mode_values and "non_streaming" in mode_values:
         desired_param = "1" if streaming_on else "0"
         if _query_first("omni_streaming") != desired_param:
@@ -1349,6 +1387,10 @@ def _performance_plots(df: pd.DataFrame):
             sub = sub[
                 sub["benchmark_mode"].astype(str).str.lower() == active_mode
             ].copy()
+    if response_format != "all" and "response_format" in sub.columns:
+        sub = sub[
+            sub["response_format"].astype(str).str.lower() == response_format
+        ].copy()
     if x_axis == "concurrency":
         sub["concurrency"] = pd.to_numeric(sub["concurrency"], errors="coerce")
         sub = sub.dropna(subset=["concurrency"])
@@ -1380,6 +1422,12 @@ def _performance_plots(df: pd.DataFrame):
         "3.6 base: N=10 (CI) and N=100/128/256 (saturation). "
         "Hover a point for its N, or select 'Requests sent (N)' as the Y-axis."
     )
+    if "wav" in format_values and "pcm" in format_values:
+        st.caption(
+            "Comparing WAV vs PCM: match model/version, N, concurrency, streaming "
+            "mode, and 24 kHz sample rate. WAV is PCM plus a header, but format "
+            "handling can add overhead; report RTF and audio throughput alongside req/s."
+        )
 
     if sub.empty:
         st.info(f"No data available for '{y_label}' with these filters.")
@@ -1404,12 +1452,17 @@ def _performance_plots(df: pd.DataFrame):
         + sub["task_type"].fillna("?").astype(str)
         + " | "
         + sub["dataset"].fillna("?").astype(str)
+        + " | "
+        + sub["response_format"].fillna("").astype(str).str.lower()
     )
     sub["runtime_args"] = sub["runtime_args"].fillna("").astype(str)
     sub["task_label"] = sub["task_type"].map(_task_label)
     sub["deployment_uuid_hover"] = sub["deployment_uuid"].fillna("").astype(str)
     sub["runtime_args_hover"] = sub["runtime_args"].str.replace(
         "; ", "<br>", regex=False
+    )
+    sub["response_format_label"] = (
+        sub["response_format"].fillna("").astype(str).str.upper()
     )
     sub = add_trace_metadata(
         sub,
@@ -1481,6 +1534,11 @@ def _performance_plots(df: pd.DataFrame):
         trace.marker.line = {"width": 1, "color": "white"}
         trace.opacity = float(first["line_opacity"])
         trace.legendgroup = first["run_identifier"]
+        format_line = (
+            "Format: %{customdata[9]}<br>"
+            if first.get("response_format")
+            else ""
+        )
         uuid_line = (
             "UUID: %{customdata[7]}<br>"
             if first.get("deployment_uuid_hover")
@@ -1500,6 +1558,7 @@ def _performance_plots(df: pd.DataFrame):
             "Task: %{customdata[3]}<br>"
             "Dataset: %{customdata[4]}<br>"
             "Requests: %{customdata[6]}<br>"
+            + format_line
             + uuid_line
             + runtime_line
             + "<extra></extra>"
@@ -1521,6 +1580,21 @@ def _performance_plots(df: pd.DataFrame):
             "yanchor": "top",
         },
     )
+    concurrency_ticks = sorted(
+        {
+            int(value)
+            for value in sub["concurrency"].dropna().unique()
+            if float(value).is_integer()
+        }
+    )
+    if concurrency_ticks:
+        fig.update_xaxes(
+            type="log",
+            tickmode="array",
+            tickvals=concurrency_ticks,
+            ticktext=[str(value) for value in concurrency_ticks],
+            title_text="Concurrency (log scale)",
+        )
 
     def _merge_plot_selection():
         points = st.session_state["omni_perf_chart"]["selection"]["points"]
