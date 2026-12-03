@@ -193,8 +193,8 @@ The dashboard turns `mlflow_run_id` into the same kind of hyperlink RHAIIS uses:
 ```
 
 `MLFLOW_BASE_URL` falls back to `MLFLOW_TRACKING_URI`; `OMNI_MLFLOW_EXPERIMENT_ID`
-defaults to `392`. Set `MLFLOW_WORKSPACE` when the experiment lives under a named
-workspace. The link appears as a **View Run 🧪** column in Filtered Data.
+is read from the environment (no experiment ID is baked into the repo). Set
+`MLFLOW_WORKSPACE` when the experiment lives under a named workspace. The link appears as a **View Run 🧪** column in Filtered Data.
 
 The optional `--mlflow-runs-json` input is a saved response from
 `POST /api/2.0/mlflow/runs/search` for the experiment. It lets the builder fill

@@ -8,7 +8,7 @@ Examples:
     export MLFLOW_TRACKING_PASSWORD=...
 
     python manual_runs/scripts/extract_mlflow_runs.py \
-        --experiment-id 392 \
+        --experiment-id <experiment-id> \
         --name-regex '^my-benchmark-run_.*_c[0-9]+$' \
         --artifact-pattern 'results/*.json' \
         --artifact-pattern 'logs/*.log' \

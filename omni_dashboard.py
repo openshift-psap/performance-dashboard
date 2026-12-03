@@ -49,19 +49,15 @@ AWS_SECRET_ACCESS_KEY = os.environ.get("AWS_SECRET_ACCESS_KEY")
 MLFLOW_TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "")
 MLFLOW_BASE_URL = os.environ.get("MLFLOW_BASE_URL", MLFLOW_TRACKING_URI)
 MLFLOW_WORKSPACE = os.environ.get("MLFLOW_WORKSPACE", "")
-OMNI_MLFLOW_EXPERIMENT_ID = os.environ.get("OMNI_MLFLOW_EXPERIMENT_ID", "392")
+OMNI_MLFLOW_EXPERIMENT_ID = os.environ.get("OMNI_MLFLOW_EXPERIMENT_ID", "")
 MLFLOW_LOG_ARTIFACT_PREFIX = os.environ.get("MLFLOW_LOG_ARTIFACT_PREFIX", "logs")
 MAX_LOG_DISPLAY_CHARS = 2_000_000
 OMNI_LOG_DIR = os.environ.get("OMNI_LOG_DIR", "datasets/omni/logs")
 S3_LOGS_BUCKET = os.environ.get("S3_LOGS_BUCKET", "")
 S3_LOGS_PREFIX = os.environ.get("S3_LOGS_PREFIX", "logs/")
 
-GRAFANA_BASE_URL = os.environ.get(
-    "GRAFANA_BASE_URL", "https://grafana-psap-obs.apps.ocp4.intlab.redhat.com"
-)
-OMNI_GRAFANA_DASHBOARD_UID = os.environ.get(
-    "OMNI_GRAFANA_DASHBOARD_UID", "vllm-omni-dcgm-psap-fire-athena"
-)
+GRAFANA_BASE_URL = os.environ.get("GRAFANA_BASE_URL", "")
+OMNI_GRAFANA_DASHBOARD_UID = os.environ.get("OMNI_GRAFANA_DASHBOARD_UID", "")
 
 NUMERIC_COLUMNS = [
     "concurrency", "measured_concurrency", "num_prompts", "num_utterances",
@@ -189,7 +185,12 @@ def _display_frame(frame: pd.DataFrame) -> pd.DataFrame:
 
 def _mlflow_link(row: pd.Series):
     run_id = str(row.get("mlflow_run_id") or "").strip()
-    if not run_id or run_id.lower() in ("nan", "none") or not MLFLOW_BASE_URL:
+    if (
+        not run_id
+        or run_id.lower() in ("nan", "none")
+        or not MLFLOW_BASE_URL
+        or not OMNI_MLFLOW_EXPERIMENT_ID
+    ):
         return ""
     return (
         f"{MLFLOW_BASE_URL}/#/experiments/{OMNI_MLFLOW_EXPERIMENT_ID}"
@@ -198,6 +199,8 @@ def _mlflow_link(row: pd.Series):
 
 
 def _grafana_metrics_link(row: pd.Series):
+    if not GRAFANA_BASE_URL or not OMNI_GRAFANA_DASHBOARD_UID:
+        return ""
     uuid = str(row.get("deployment_uuid") or "").strip()
     if not uuid or uuid.lower() in ("nan", "none"):
         return ""
