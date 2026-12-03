@@ -683,52 +683,61 @@ def build_asr_row(r, path, metadata):
         raise ValueError(f"{relpath(path)}: ASR row missing model or wer")
     row = dict.fromkeys(CANONICAL_COLUMNS, "")
     row.update({k: v for k, v in defaults.items() if k in row})
+
+    def _value(alias, field):
+        return pick(r, ASR_ALIASES[alias]) or row.get(field, "")
+
     row["schema_version"] = defaults.get("schema_version", SCHEMA_VERSION)
     row["source_format"] = "asr-csv"
     row["source_file"] = relpath(path)
-    row["timestamp_utc"] = pick(r, ASR_ALIASES["timestamp_utc"])
+    row["timestamp_utc"] = _value("timestamp_utc", "timestamp_utc")
     row["repetition"] = "1"
     row["model"] = model
-    row["runtime"] = pick(r, ASR_ALIASES["runtime"]) or defaults.get("runtime", "vllm")
-    row["runtime_version"] = pick(r, ASR_ALIASES["runtime_version"])
-    row["image_tag"] = pick(r, ASR_ALIASES["image_tag"])
-    row["accelerator"] = pick(r, ASR_ALIASES["accelerator"])
-    row["tp"] = fnum(pick(r, ASR_ALIASES["tp"]))
+    row["runtime"] = _value("runtime", "runtime") or defaults.get("runtime", "vllm")
+    row["runtime_version"] = _value("runtime_version", "runtime_version")
+    row["image_tag"] = _value("image_tag", "image_tag")
+    row["accelerator"] = _value("accelerator", "accelerator")
+    row["tp"] = fnum(_value("tp", "tp"))
     row["modality"] = "audio"
     row["input_modality"] = "audio"
     row["output_modality"] = "text"
     row["task_type"] = "asr_transcription"
-    row["benchmark_tool"] = pick(r, ASR_ALIASES["benchmark_tool"]) or defaults.get(
+    row["benchmark_tool"] = _value("benchmark_tool", "benchmark_tool") or defaults.get(
         "benchmark_tool", ""
     )
-    row["benchmark_tool_version"] = pick(r, ASR_ALIASES["benchmark_tool_version"])
+    row["benchmark_tool_version"] = _value(
+        "benchmark_tool_version", "benchmark_tool_version"
+    )
     row["load_generator"] = (
         pick(r, ASR_ALIASES["load_generator"])
+        or row.get("load_generator")
         or row["benchmark_tool"]
-        or defaults.get("load_generator", "")
     )
-    row["dataset"] = pick(r, ASR_ALIASES["dataset"])
-    row["dataset_split"] = pick(r, ASR_ALIASES["dataset_split"])
-    row["language"] = pick(r, ASR_ALIASES["language"])
-    row["num_utterances"] = fnum(pick(r, ASR_ALIASES["num_utterances"]))
+    row["dataset"] = _value("dataset", "dataset")
+    row["dataset_split"] = _value("dataset_split", "dataset_split")
+    row["language"] = _value("language", "language")
+    row["num_utterances"] = fnum(_value("num_utterances", "num_utterances"))
     row["wer"] = fnum(wer)
-    row["wer_ci_lower"] = fnum(pick(r, ASR_ALIASES["wer_ci_lower"]))
-    row["wer_ci_upper"] = fnum(pick(r, ASR_ALIASES["wer_ci_upper"]))
-    row["rtfx"] = fnum(pick(r, ASR_ALIASES["rtfx"]))
+    row["wer_ci_lower"] = fnum(_value("wer_ci_lower", "wer_ci_lower"))
+    row["wer_ci_upper"] = fnum(_value("wer_ci_upper", "wer_ci_upper"))
+    row["rtfx"] = fnum(_value("rtfx", "rtfx"))
     row["transcription_throughput_utterances_s"] = fnum(
-        pick(r, ASR_ALIASES["transcription_throughput_utterances_s"])
+        _value(
+            "transcription_throughput_utterances_s",
+            "transcription_throughput_utterances_s",
+        )
     )
     row["audio_input_duration_s_total"] = fnum(
-        pick(r, ASR_ALIASES["audio_input_duration_s_total"])
+        _value("audio_input_duration_s_total", "audio_input_duration_s_total")
     )
-    row["normalization"] = pick(r, ASR_ALIASES["normalization"])
-    row["duration_s"] = fnum(pick(r, ASR_ALIASES["duration_s"]))
+    row["normalization"] = _value("normalization", "normalization")
+    row["duration_s"] = fnum(_value("duration_s", "duration_s"))
     row["successful_requests"] = row["num_utterances"]
-    row["cluster"] = pick(r, ASR_ALIASES["cluster"])
-    row["namespace"] = pick(r, ASR_ALIASES["namespace"])
-    row["deployment_uuid"] = pick(r, ASR_ALIASES["deployment_uuid"])
-    row["mlflow_run_id"] = pick(r, ASR_ALIASES["mlflow_run_id"])
-    row["mlflow_experiment_id"] = pick(r, ASR_ALIASES["mlflow_experiment_id"])
+    row["cluster"] = _value("cluster", "cluster")
+    row["namespace"] = _value("namespace", "namespace")
+    row["deployment_uuid"] = _value("deployment_uuid", "deployment_uuid")
+    row["mlflow_run_id"] = _value("mlflow_run_id", "mlflow_run_id")
+    row["mlflow_experiment_id"] = _value("mlflow_experiment_id", "mlflow_experiment_id")
     row["quality_metric"] = "wer"
     row["quality_value"] = fnum(wer)
     suffix = row["mlflow_run_id"] or _asr_identity_suffix(row)
@@ -855,6 +864,7 @@ def main():
             row.get("concurrency", ""),
             row.get("request_rate", ""),
             row.get("run_name", ""),
+            row.get("benchmark_run_id", ""),
             row.get("repetition", ""),
         )
         if key in seen:

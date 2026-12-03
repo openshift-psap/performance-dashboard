@@ -1702,7 +1702,11 @@ def _performance_plots(df: pd.DataFrame):
         points = st.session_state["omni_perf_chart"]["selection"]["points"]
         merged = set(st.session_state.get("omni_perf_lines", []))
         for point in points or []:
-            curve = point.get("curveNumber") if isinstance(point, dict) else None
+            curve = (
+                point.get("curve_number", point.get("curveNumber"))
+                if isinstance(point, dict)
+                else None
+            )
             if curve is not None and 0 <= curve < len(fig.data):
                 merged.add(fig.data[curve].meta or fig.data[curve].name)
         st.session_state["omni_perf_lines"] = sorted(merged)
@@ -1792,13 +1796,25 @@ def _performance_plots(df: pd.DataFrame):
                     selected_series.encode(), usedforsecurity=False
                 ).hexdigest()[:10]
             )
-            selected_color = st.color_picker(
+
+            def _save_custom_color(series=selected_series, key=color_key):
+                updated = dict(st.session_state.get("omni_perf_custom_colors", {}))
+                updated[series] = st.session_state[key]
+                st.session_state["omni_perf_custom_colors"] = updated
+
+            def _save_custom_shape(series=selected_series, key=shape_key):
+                updated = dict(st.session_state.get("omni_perf_custom_shapes", {}))
+                updated[series] = st.session_state[key]
+                st.session_state["omni_perf_custom_shapes"] = updated
+
+            st.color_picker(
                 "Line color",
                 custom_colors.get(selected_series, default_color_map[selected_series]),
                 key=color_key,
+                on_change=_save_custom_color,
             )
             current_shape = custom_shapes.get(selected_series, "circle")
-            selected_shape = st.selectbox(
+            st.selectbox(
                 "Marker shape",
                 MARKER_SYMBOLS,
                 index=(
@@ -1807,11 +1823,8 @@ def _performance_plots(df: pd.DataFrame):
                     else 0
                 ),
                 key=shape_key,
+                on_change=_save_custom_shape,
             )
-            custom_colors[selected_series] = selected_color
-            custom_shapes[selected_series] = selected_shape
-            st.session_state["omni_perf_custom_colors"] = custom_colors
-            st.session_state["omni_perf_custom_shapes"] = custom_shapes
 
 
 def _concurrency_sort(value: str) -> tuple:

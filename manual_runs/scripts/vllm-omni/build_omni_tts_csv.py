@@ -250,14 +250,14 @@ def load_mlflow_index(path):
         if not run_id:
             continue
         name = as_text(tags.get("mlflow.runName"))
-        if name:
-            by_name[name] = run_id
         deployment_uuid = as_text(
             pick(tags.get("deployment_uuid"), params.get("deployment_uuid"))
         )
         concurrency = concurrency_str(
             pick(tags.get("concurrency"), params.get("max_concurrency"))
         )
+        if name:
+            by_name.setdefault(name, []).append((deployment_uuid, run_id))
         if deployment_uuid and concurrency:
             by_uuid_concurrency[(deployment_uuid, concurrency)] = run_id
     return {"by_name": by_name, "by_uuid_concurrency": by_uuid_concurrency}
@@ -272,7 +272,16 @@ def mlflow_run_id_for(mlflow_index, run_name, deployment_uuid, concurrency):
     )
     if run_id:
         return run_id
-    return mlflow_index.get("by_name", {}).get(run_name, "")
+    candidates = [
+        candidate_run_id
+        for candidate_deployment, candidate_run_id in mlflow_index.get(
+            "by_name", {}
+        ).get(run_name, [])
+        if not deployment_uuid
+        or not candidate_deployment
+        or candidate_deployment == deployment_uuid
+    ]
+    return candidates[0] if len(candidates) == 1 else ""
 
 
 def slug(text):

@@ -199,5 +199,86 @@ def test_asr_exact_replays_still_deduplicate(tmp_path):
     assert rows[0]["run_name"].startswith("asr-example/asr-1b-librispeech-en-")
 
 
+def _asr_metadata_file(tmp_path):
+    path = tmp_path / "asr-metadata.json"
+    path.write_text(
+        json.dumps(
+            {
+                "asr_defaults": {
+                    "runtime_version": "asr-runtime-v1",
+                    "dataset": "librispeech",
+                    "cluster": "hera",
+                    "benchmark_tool": "asr-bench",
+                    "load_generator": "asr-bench",
+                }
+            }
+        )
+    )
+    return path
+
+
+def test_legacy_distinct_json_files_are_preserved(tmp_path):
+    legacy_csv = tmp_path / "legacy.csv"
+    legacy_csv.write_text(
+        "model,version,concurrency,request_rate,json_file,task_type\n"
+        "example/tts-1b,v1,1,inf,a.json,voice_clone\n"
+        "example/tts-1b,v1,1,inf,b.json,voice_clone\n"
+    )
+    output = tmp_path / "consolidated.csv"
+    template = tmp_path / "template.csv"
+
+    subprocess.run(
+        [
+            sys.executable,
+            str(CONVERTER),
+            "--legacy-csv",
+            str(legacy_csv),
+            "--output",
+            str(output),
+            "--template",
+            str(template),
+        ],
+        check=True,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+    rows = _read_csv(output)
+    assert len(rows) == 2
+    assert {row["benchmark_run_id"] for row in rows} == {"a.json", "b.json"}
+
+
+def test_asr_defaults_survive_missing_source_columns(tmp_path):
+    input_csv = tmp_path / "asr.csv"
+    input_csv.write_text("model,wer\nexample/asr-1b,10.0\n")
+    output = tmp_path / "consolidated.csv"
+    template = tmp_path / "template.csv"
+
+    subprocess.run(
+        [
+            sys.executable,
+            str(CONVERTER),
+            "--asr-csv",
+            str(input_csv),
+            "--metadata-json",
+            str(_asr_metadata_file(tmp_path)),
+            "--output",
+            str(output),
+            "--template",
+            str(template),
+        ],
+        check=True,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+    row = _read_csv(output)[0]
+    assert row["runtime_version"] == "asr-runtime-v1"
+    assert row["dataset"] == "librispeech"
+    assert row["cluster"] == "hera"
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

@@ -39,6 +39,11 @@ python3 manual_runs/scripts/vllm-omni/build_omni_tts_csv.py \
 Optional MLflow backfill:
 
 ```bash
+export MLFLOW_TRACKING_URI='<mlflow tracking uri>'
+export MLFLOW_WORKSPACE='<workspace>'
+export MLFLOW_TRACKING_USERNAME='<username>'
+export MLFLOW_TRACKING_PASSWORD='<password>'
+
 python3 manual_runs/scripts/vllm-omni/extract_mlflow_runs.py \
   --experiment-id <experiment-id> \
   --name-regex '<run-name-regex>' \
@@ -56,9 +61,12 @@ python3 manual_runs/scripts/vllm-omni/build_omni_tts_csv.py \
 
 ```bash
 python3 manual_runs/scripts/vllm-omni/build_consolidated_omni_csv.py \
-  [--metadata-json PATH] \
+  --omni-json path/to/omni-json/ \
+  --legacy-csv path/to/legacy-benchmark_results.csv \
   --output datasets/omni/consolidated_dashboard_omni_legacy.csv
 ```
+
+Add `--metadata-json PATH` when you have defaults or pattern overrides to supply.
 
 See `docs/omni-dashboard.md` for the schema, dashboard sections, and deployment
 configuration.

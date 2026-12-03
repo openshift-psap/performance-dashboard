@@ -54,4 +54,4 @@ def test_deployment_lookup_precedes_duplicate_run_name(tmp_path):
 
     assert module.mlflow_run_id_for(index, "same-name", "deployment-a", "1") == "run-a"
     assert module.mlflow_run_id_for(index, "same-name", "deployment-b", "1") == "run-b"
-    assert module.mlflow_run_id_for(index, "same-name", "deployment-c", "1") == "run-b"
+    assert module.mlflow_run_id_for(index, "same-name", "deployment-c", "1") == ""
