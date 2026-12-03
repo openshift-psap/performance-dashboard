@@ -231,6 +231,38 @@ def test_legacy_distinct_measurements_without_json_file(tmp_path):
     assert len({row["run_name"] for row in rows}) == 2
 
 
+def test_legacy_latency_percentile_distinguishes_rows(tmp_path):
+    legacy_csv = tmp_path / "legacy.csv"
+    legacy_csv.write_text(
+        "model,version,concurrency,request_rate,task_type,audio_ttfp_p95\n"
+        "example/tts-1b,v1,1,inf,voice_clone,100\n"
+        "example/tts-1b,v1,1,inf,voice_clone,200\n"
+    )
+    output = tmp_path / "consolidated.csv"
+    template = tmp_path / "template.csv"
+
+    subprocess.run(
+        [
+            sys.executable,
+            str(CONVERTER),
+            "--legacy-csv",
+            str(legacy_csv),
+            "--output",
+            str(output),
+            "--template",
+            str(template),
+        ],
+        check=True,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+    rows = _read_csv(output)
+    assert len(rows) == 2
+    assert len({row["run_name"] for row in rows}) == 2
+
+
 def test_legacy_exact_replays_without_json_file_deduplicate(tmp_path):
     legacy_csv = tmp_path / "legacy.csv"
     legacy_csv.write_text(

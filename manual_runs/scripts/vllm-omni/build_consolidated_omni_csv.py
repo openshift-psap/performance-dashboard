@@ -524,18 +524,30 @@ def normalize_task(task):
 
 def _legacy_measurement_fingerprint(row):
     """Return a stable fingerprint of legacy measurement fields."""
-    fields = (
+    fields = [
         "timestamp_utc",
-        "request_throughput_rps",
-        "audio_throughput_x",
+        "num_prompts",
+        "request_rate",
         "duration_s",
         "successful_requests",
-        "audio_rtf_mean",
-        "audio_rtf_p95",
-        "audio_ttfp_ms_mean",
-        "audio_duration_s_mean",
-        "audio_underrun_s_mean",
-    )
+        "errored_requests",
+        "request_throughput_rps",
+        "audio_throughput_x",
+        "audio_output_duration_s_total",
+        "audio_sample_rate_hz",
+        "e2el_ms_min",
+        "e2el_ms_max",
+    ]
+    for prefix in (
+        "audio_rtf",
+        "audio_ttfp_ms",
+        "e2el_ms",
+        "ttft_ms",
+        "audio_duration_s",
+        "audio_underrun_s",
+    ):
+        for stat in ("mean", "median", "std", "p25", "p50", "p75", "p90", "p95", "p99"):
+            fields.append(f"{prefix}_{stat}")
     payload = "|".join(f"{field}={row.get(field, '')}" for field in fields)
     return hashlib.sha1(payload.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
 
