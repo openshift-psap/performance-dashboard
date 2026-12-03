@@ -1110,6 +1110,9 @@ def _view_logs(df: pd.DataFrame):
             if _group_has_mlflow(item["group"])
             and _group_is_matrix(item["group"])
             else 1,
+            0
+            if "qwen" in str(item["group"].iloc[0].get("model") or "").lower()
+            else 1,
             item["label"],
         )
     )
