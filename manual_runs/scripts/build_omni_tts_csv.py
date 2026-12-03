@@ -577,7 +577,7 @@ def build_35(recipe_root, header):
         row["input_modality"] = "text"
         row["output_modality"] = "audio"
         row["task_type"] = task_type
-        row["profile"] = profile
+        row["recipe"] = profile
         row["experiment_phase"] = phase
         row["benchmark_tool"] = as_text(source_row.get("benchmark_tool"))
         row["load_generator"] = DEFAULT_LOAD_GENERATOR
@@ -697,7 +697,7 @@ def build_36(recipe_root, header):
         row["input_modality"] = "text"
         row["output_modality"] = "audio"
         row["task_type"] = task_type
-        row["profile"] = profile
+        row["recipe"] = profile
         row["experiment_phase"] = phase
         row["benchmark_tool"] = as_text(
             pick(defaults.get("benchmark_tool"), "vllm-omni-bench-serve")
@@ -842,7 +842,7 @@ def build_athena(recipe_root, header, mlflow_index=None):
         row["input_modality"] = "text"
         row["output_modality"] = "audio"
         row["task_type"] = task_type
-        row["profile"] = profile
+        row["recipe"] = profile
         row["experiment_phase"] = phase
         row["benchmark_tool"] = as_text(
             pick(defaults.get("benchmark_tool"), "vllm-omni-bench-serve")

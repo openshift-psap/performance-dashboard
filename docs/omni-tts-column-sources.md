@@ -27,7 +27,7 @@ The legacy `datasets/omni/consolidated_dashboard_omni_template.csv` remains the
 | 3.6 Athena | `results/athena/benchmark_results.csv` (Qwen3-TTS CustomVoice rows) + `results/athena/<run>/<profile>/cell_c*.json` | 48 |
 | **Total** | | **117** |
 
-Athena has six Qwen3-TTS profiles × 8 concurrency points: 3.6 GA default,
+Athena has six Qwen3-TTS recipes × 8 concurrency points: 3.6 GA default,
 3.6 GA B8, 3.6 fast-1 default, v0.30 default, v0.30 B8, v0.26 default.
 
 Excluded: Voxtral rows (unsupported in streaming WAV), OmniVoice rows, and all
@@ -53,12 +53,12 @@ Precedence: `d` → `cm` → `rm` → `v` → `r` → `meta` → derived/default
 
 | Column | Source | Rule |
 |---|---|---|
-| `run_key` | derived | `slug(model) + "__" + runtime_version + "__" + profile + "__" + task_type + "__c" + concurrency + "__" + experiment_phase`. Must be unique across all rows. |
+| `run_key` | derived | `slug(model) + "__" + runtime_version + "__" + recipe + "__" + task_type + "__c" + concurrency + "__" + experiment_phase`. Must be unique across all rows. |
 | `run_name` | `r` / `meta` | 3.5: `legacy-3.5-{model}-{task_type}-{version}-c{C}`. 3.6 base: `meta.run_name_template` or `qwen3-tts-base-36ga_saturation_c{C}` / `qwen3-tts-base-ci`. Athena: `{run_dir}-{profile}_c{C}` (e.g. `customvoice-36ga-default_c64`). |
 | `timestamp_utc` | `r` / `d` / `rm` | 3.5: `r.timestamp`. 3.6 base: `d.date` (`YYYYMMDD-HHMMSS`) or file mtime. Athena: `rm.started_at`. Normalize to ISO 8601 UTC. |
 | `cluster` | `r` / `meta` / `cm` | Use a short project label (`hera` or `athena`), not a hostname. |
 | `deployment_uuid` | `cm` / `meta` | Athena: `cm.deployment_uuid`. 3.6 base: pattern `deployment_uuid`. 3.5: blank. Local-only field. |
-| `mlflow_run_id` | `meta` / MLflow cache | 3.6 base: by-concurrency mapping in `meta`. Athena: GA default/B8 from the local consolidated metadata; the other four profiles are filled from the optional `--mlflow-runs-json` cache, matched by run name or `(deployment_uuid, concurrency)`. 3.5: blank (legacy runs were not logged to the Omni experiment). |
+| `mlflow_run_id` | `meta` / MLflow cache | 3.6 base: by-concurrency mapping in `meta`. Athena: GA default/B8 from the local consolidated metadata; the other four recipes are filled from the optional `--mlflow-runs-json` cache, matched by run name or `(deployment_uuid, concurrency)`. 3.5: blank (legacy runs were not logged to the Omni experiment). |
 | `source_file` | derived | Path to `d` relative to the recipe checkout. |
 
 ### Model / runtime (7)
@@ -81,7 +81,7 @@ Precedence: `d` → `cm` → `rm` → `v` → `r` → `meta` → derived/default
 | `input_modality` | derived | `text`. |
 | `output_modality` | derived | `audio`. |
 | `task_type` | `r.task_type` / `meta.task_type` | Normalize `custom_voice` → `default_voice`. |
-| `profile` | `r.profile` / `cm.profile` | 3.5 and 3.6 base: `default`. Athena: `default` or `b8`. |
+| `recipe` | `r.profile` / `cm.profile` | Output column is `recipe`; source metadata still calls it `profile`. 3.5 and 3.6 base: `default`. Athena: `default` or `b8`. |
 | `experiment_phase` | derived | 3.5: `legacy`. 3.6 base: `ci` for the CI file, `saturation` for the ladder. Athena: `matrix`. |
 | `benchmark_tool` | `r.benchmark_tool` / derived | 3.5: source value (`vllm-bench-serve`). 3.6: `vllm-omni-bench-serve`. |
 | `load_generator` | derived | `vllm-omni-bench-serve` for all rows so 3.5 and 3.6 compare in one series. |
@@ -168,12 +168,12 @@ Precedence: `d` → `cm` → `rm` → `v` → `r` → `meta` → derived/default
 
 ## Config naming
 
-`profile=b8` is the upstream Qwen3-TTS high-concurrency deploy profile
+`recipe=b8` (source field `profile`) is the upstream Qwen3-TTS high-concurrency deploy profile
 (`qwen3_tts_high_concurrency_mrv2_single_gpu.yaml`), where the Code2Wav decoder
 batch size is 8. It also sets stage-0 `max_num_seqs=128` and stage-1
 `max_num_seqs=32`. It is not a vLLM `--max-num-seqs=8` flag. The dashboard
 shows the resolved `runtime_args` (`gpu-mem`, `max-seqs`,
-`max-batched-tokens`), not the profile label.
+`max-batched-tokens`), not the source profile label.
 
 ## Provenance phases
 
@@ -181,7 +181,7 @@ shows the resolved `runtime_args` (`gpu-mem`, `max-seqs`,
 
 - `ci` — single c1 smoke run (10 measured prompts); excluded from Performance Plots.
 - `saturation` — c1–c128 ladder for the 3.6 base rows.
-- `matrix` — six-profile Athena matrix.
+- `matrix` — six-recipe Athena matrix.
 - `legacy` — 3.5 data.
 
 ## Dashboard MLflow link

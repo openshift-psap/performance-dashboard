@@ -56,6 +56,13 @@ OMNI_LOG_DIR = os.environ.get("OMNI_LOG_DIR", "datasets/omni/logs")
 S3_LOGS_BUCKET = os.environ.get("S3_LOGS_BUCKET", "")
 S3_LOGS_PREFIX = os.environ.get("S3_LOGS_PREFIX", "logs/")
 
+GRAFANA_BASE_URL = os.environ.get(
+    "GRAFANA_BASE_URL", "https://grafana-psap-obs.apps.ocp4.intlab.redhat.com"
+)
+OMNI_GRAFANA_DASHBOARD_UID = os.environ.get(
+    "OMNI_GRAFANA_DASHBOARD_UID", "vllm-omni-dcgm-psap-fire-athena"
+)
+
 NUMERIC_COLUMNS = [
     "concurrency", "measured_concurrency", "num_prompts", "num_utterances",
     "tp", "pp", "dp", "gpu_count", "request_throughput_rps",
@@ -123,12 +130,16 @@ def _omni_legend_label(row: pd.Series) -> str:
         tp_text = f"TP={int(tp) if float(tp).is_integer() else tp}"
     else:
         tp_text = "TP=N/A"
+    recipe = str(row.get("recipe") or "default").strip()
+    if recipe.lower() == "b8":
+        recipe = "B8"
     return " | ".join(
         [
             str(row.get("model_short") or row.get("model") or "?"),
             str(row.get("runtime_version") or "?"),
             _task_label(row.get("task_type")),
             str(row.get("dataset") or "?"),
+            recipe,
             tp_text,
         ]
     )
@@ -152,7 +163,8 @@ OMNI_DISPLAY_COLUMNS = [
     "model",
     "runtime_version",
     "mlflow_link",
-    "profile",
+    "grafana_metrics_link",
+    "recipe",
     "task_type",
     "dataset",
     "response_format",
@@ -185,25 +197,47 @@ def _mlflow_link(row: pd.Series):
     )
 
 
+def _grafana_metrics_link(row: pd.Series):
+    uuid = str(row.get("deployment_uuid") or "").strip()
+    if not uuid or uuid.lower() in ("nan", "none"):
+        return ""
+    timestamp = pd.to_datetime(row.get("timestamp_utc"), errors="coerce", utc=True)
+    duration = pd.to_numeric(row.get("duration_s"), errors="coerce")
+    if pd.isna(timestamp) or pd.isna(duration):
+        return ""
+    start_ms = int(timestamp.timestamp() * 1000) - 600_000
+    end_ms = start_ms + int(float(duration) * 1000) + 300_000
+    return (
+        f"{GRAFANA_BASE_URL}/d/{OMNI_GRAFANA_DASHBOARD_UID}/"
+        f"{OMNI_GRAFANA_DASHBOARD_UID}"
+        f"?orgId=1&from={start_ms}&to={end_ms}&timezone=browser"
+        f"&var-deployment_uuid={uuid}&var-deployment_pod_name=$__all"
+        f"&var-rate_interval=1m"
+    )
+
+
 def _blank_nan(frame: pd.DataFrame) -> pd.DataFrame:
     """Render missing numeric cells as blanks instead of 'None'."""
     display = frame.copy()
     for column in display.columns:
         if pd.api.types.is_float_dtype(display[column]):
-            display[column] = display[column].astype(object).where(
-                display[column].notna(), ""
-            )
+            display[column] = display[column].astype("Float64")
     return display
 
 
 def _link_column_config(frame: pd.DataFrame):
-    if "mlflow_link" not in frame.columns:
-        return None
-    return {
-        "mlflow_link": st.column_config.LinkColumn(
+    config = {}
+    if "mlflow_link" in frame.columns:
+        config["mlflow_link"] = st.column_config.LinkColumn(
             "MLflow", help="Open this run in MLflow", display_text="View Run 🧪"
         )
-    }
+    if "grafana_metrics_link" in frame.columns:
+        config["grafana_metrics_link"] = st.column_config.LinkColumn(
+            "Grafana Metrics",
+            help="Open this run in Grafana",
+            display_text="View Metrics 📊",
+        )
+    return config or None
 
 OMNI_METRICS = {
     "Request throughput (req/s)": "request_throughput_rps",
@@ -434,8 +468,10 @@ def _normalise(df: pd.DataFrame) -> pd.DataFrame:
             df[col] = "unknown"
         df[col] = df[col].fillna("unknown")
 
+    if "recipe" not in df.columns and "profile" in df.columns:
+        df["recipe"] = df["profile"]
     for column, default in (
-        ("profile", "default"),
+        ("recipe", "default"),
         ("experiment_phase", ""),
         ("runtime_args", ""),
         ("response_format", ""),
@@ -468,6 +504,7 @@ def _normalise(df: pd.DataFrame) -> pd.DataFrame:
         + " | " + df["load_generator"].astype(str)
     )
     df["mlflow_link"] = df.apply(_mlflow_link, axis=1)
+    df["grafana_metrics_link"] = df.apply(_grafana_metrics_link, axis=1)
     return df
 
 
@@ -1008,7 +1045,7 @@ def _log_deployment_key(row: pd.Series) -> str:
         return "uuid:" + uuid
     return "config:" + "|".join(
         str(row.get(key) or "").strip()
-        for key in ("model", "runtime_version", "profile", "task_type", "dataset")
+        for key in ("model", "runtime_version", "recipe", "task_type", "dataset")
     )
 
 
@@ -1017,7 +1054,7 @@ def _log_deployment_label(row: pd.Series) -> str:
     parts = [
         model,
         str(row.get("runtime_version") or "").strip(),
-        str(row.get("profile") or "").strip(),
+        str(row.get("recipe") or "").strip(),
         _task_label(row.get("task_type")),
         str(row.get("dataset") or "").strip(),
     ]
@@ -1445,7 +1482,7 @@ def _performance_plots(df: pd.DataFrame):
         + " | "
         + sub["model_short"]
         + " | "
-        + sub["profile"].fillna("?").astype(str)
+        + sub["recipe"].fillna("?").astype(str)
         + " | "
         + sub["runtime_version"].fillna("?").astype(str)
         + " | "
@@ -1476,13 +1513,13 @@ def _performance_plots(df: pd.DataFrame):
             "include_dp": False,
         },
     )
-    is_non_default_profile = (
-        sub["profile"].fillna("").astype(str).str.lower().ne("default")
+    is_non_default_recipe = (
+        sub["recipe"].fillna("").astype(str).str.lower().ne("default")
     )
-    sub.loc[is_non_default_profile & sub["line_style"].eq("solid"), "line_style"] = (
+    sub.loc[is_non_default_recipe & sub["line_style"].eq("solid"), "line_style"] = (
         "dash"
     )
-    sub.loc[is_non_default_profile & sub["line_style"].eq("dot"), "line_style"] = (
+    sub.loc[is_non_default_recipe & sub["line_style"].eq("dot"), "line_style"] = (
         "dashdot"
     )
     repeated = sub["line_style"].isin(["dot", "dashdot"]) & sub["uuid"].ne("")

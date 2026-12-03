@@ -56,7 +56,7 @@ Problems:
 ├───────────────┬───────────────┬────────────────┬─────────────────────┤
 │ SLO knee      │ Best audio    │ 3.6 vs upstream│ Data health         │
 │ c2 across     │ throughput    │ Δ throughput   │ 57/117 MLflow       │
-│ 4/6 profiles  │ 43.8 audio-s/s│ +X %           │ 53 short-window     │
+│ 4/6 recipes  │ 43.8 audio-s/s│ +X %           │ 53 short-window     │
 │ [Open plots]  │ [Open plots]  │ [Compare]      │ [Filtered data]     │
 ├───────────────┴───────────────┴────────────────┴─────────────────────┤
 │ SLO knee by configuration  (p95 TTFP <500 ms · RTF <1 · underrun <100 ms)
@@ -78,7 +78,7 @@ Problems:
 
 Data: `concurrency`, `audio_ttfp_ms_p95`, `audio_rtf_p95`,
 `audio_underrun_s_p95`, `audio_throughput_x`, `request_throughput_rps`,
-`short_window`, `experiment_phase`, `runtime_version`, `profile`, `mlflow_run_id`.
+`short_window`, `experiment_phase`, `runtime_version`, `recipe`, `mlflow_run_id`.
 
 Pros: answers state, SLO, change, and data trust in one screen; no embedded
 charts; every section links to the real view.
@@ -147,8 +147,8 @@ Implementation options:
 - Do not embed Plotly charts in Overview. If a chart is needed, link to
   Performance Plots with the filters and metric preselected.
 
-Config-specific rows (default vs B8) currently have no profile filter. Add an
-optional `omni_profiles` param and a small "Config" filter, or land on the
+Config-specific rows (default vs B8) currently have no recipe filter. Add an
+optional `omni_recipes` param and a small "Config" filter, or land on the
 model/version and rely on the chart's dash/dot styles.
 
 ## 6. Implementation plan
@@ -157,7 +157,7 @@ Replace `_overview(df)` with:
 
 - `_overview_kpis(df)` — compute:
   - `view = df[df["experiment_phase"] != "ci"]`
-  - SLO knee per `(model, runtime_version, profile, task_type, dataset)`:
+  - SLO knee per `(model, runtime_version, recipe, task_type, dataset)`:
     largest `concurrency` where all measured p95 gates pass
     (`audio_ttfp_ms_p95 < 500`, `audio_rtf_p95 < 1.0`,
     `audio_underrun_s_p95 < 0.1`); treat blank gate values as "not measured".
@@ -192,5 +192,5 @@ Phase 2 parity needs only existing columns; no new collection.
    legacy rows from the SLO table?
 5. Upstream pairs: confirm 3.6 GA vs v0.30 and 3.6 fast1 vs v0.26.
 6. Should data health be a visible strip or a collapsed expander?
-7. Do we add a Config/profile filter now, or land deep links on model/version
+7. Do we add a Config/recipe filter now, or land deep links on model/version
    only?

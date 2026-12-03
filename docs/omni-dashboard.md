@@ -93,7 +93,7 @@ Four changes take the working table from 165 to roughly 46 + metric files:
 **Current staged rollout:** one 77-column CSV = 49 run/core columns (identity 7,
 model/runtime 7, task/protocol 13, workload 7, outcome 8, stage 6, notes 1) +
 28 audio-output columns. `runtime_args` carries `gpu-mem`, `max-seqs`, and
-`max-batched-tokens`. Performance Plots no longer show the profile or
+`max-batched-tokens`. Performance Plots no longer show the recipe or
 experiment-phase labels; hover shows the resolved runtime args, and legend
 labels end at `dataset | TP`.
 
@@ -114,7 +114,7 @@ Column math: 46 runs + 30 audio + 34 text + 20 config = **130 columns total**, b
 
 - **Identity (7):** `run_key`, `run_name`, `timestamp_utc`, `repetition`, `cluster`, `deployment_uuid`, `mlflow_run_id`
 - **Model/runtime (6):** `model`, `runtime_version`, `image_tag`, `accelerator`, `gpu_count`, `tp`
-- **Task/protocol (11):** `task_type`, `profile`, `experiment_phase`, `output_modality`, `benchmark_tool`, `load_generator`, `api_endpoint`, `benchmark_mode`, `response_format`, `tokenizer_override`, `status`
+- **Task/protocol (11):** `task_type`, `recipe`, `experiment_phase`, `output_modality`, `benchmark_tool`, `load_generator`, `api_endpoint`, `benchmark_mode`, `response_format`, `tokenizer_override`, `status`
 - **Workload (7):** `dataset`, `locale`, `num_prompts`, `request_rate`, `concurrency`, `measured_concurrency`, `short_window`
 - **Outcome (8):** `duration_s`, `successful_requests`, `errored_requests`, `e2el_ms_{mean,median,p95,p99}` (4), `request_throughput_rps`
 - **Stage (6):** `stage_0_ttft_ms_{p50,p95}` (2), `stage_1_ttft_ms_{p50,p95}` (2), `transfer_tx_ms_{p50,p95}` (2)
@@ -171,7 +171,7 @@ erDiagram
         string run_key PK
         string model
         string runtime_version
-        string profile
+        string recipe
         string task_type
         string output_modality
         string api_endpoint
@@ -235,7 +235,7 @@ full = runs.merge(audio, on="run_key", how="left") \
 
 Filtered Data should not show all 46 runs columns either. A task-aware preset of ~14 columns keeps the table readable:
 
-- TTS: model, runtime_version, profile, dataset, concurrency, audio TTFP p95, audio RTF p95, audio underrun p95, audio throughput, E2EL p95, duration, successful, errored, status.
+- TTS: model, runtime_version, recipe, dataset, concurrency, audio TTFP p95, audio RTF p95, audio underrun p95, audio throughput, E2EL p95, duration, successful, errored, status.
 - ASR: model, runtime_version, dataset, language, WER, RTFx, transcription throughput, input audio duration, duration, status.
 
 The full column set stays available behind a “show all columns” toggle and the CSV download.
