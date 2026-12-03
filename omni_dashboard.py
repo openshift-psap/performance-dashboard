@@ -957,7 +957,6 @@ def _log_candidates(row: pd.Series) -> tuple:
     return candidates, errors
 
 
-@st.cache_data(ttl=300, show_spinner=False)
 def _fetch_log(
     source: str,
     identifier: str,
