@@ -1376,8 +1376,10 @@ def _performance_plots(df: pd.DataFrame):
             sub = sub[sub["concurrency"] <= max_conc]
 
     st.caption(
-        "3.5 legacy runs use N=100; the 3.6 matrix uses N=1000. "
-        "Hover a point for its request count, or select 'Requests sent (N)' as the Y-axis."
+        "N = measured requests per benchmark point (warmups and the 500-request "
+        "burn-in excluded). 3.5 legacy: N=100; 3.6 Athena matrix: N=1000; "
+        "3.6 base: N=10 (CI) and N=100/128/256 (saturation). "
+        "Hover a point for its N, or select 'Requests sent (N)' as the Y-axis."
     )
 
     if sub.empty:
