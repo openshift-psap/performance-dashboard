@@ -199,6 +199,69 @@ def test_asr_exact_replays_still_deduplicate(tmp_path):
     assert rows[0]["run_name"].startswith("asr-example/asr-1b-librispeech-en-")
 
 
+def test_legacy_distinct_measurements_without_json_file(tmp_path):
+    legacy_csv = tmp_path / "legacy.csv"
+    legacy_csv.write_text(
+        "model,version,concurrency,request_rate,task_type,request_throughput\n"
+        "example/tts-1b,v1,1,inf,voice_clone,1.0\n"
+        "example/tts-1b,v1,1,inf,voice_clone,2.0\n"
+    )
+    output = tmp_path / "consolidated.csv"
+    template = tmp_path / "template.csv"
+
+    subprocess.run(
+        [
+            sys.executable,
+            str(CONVERTER),
+            "--legacy-csv",
+            str(legacy_csv),
+            "--output",
+            str(output),
+            "--template",
+            str(template),
+        ],
+        check=True,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+    rows = _read_csv(output)
+    assert len(rows) == 2
+    assert len({row["run_name"] for row in rows}) == 2
+
+
+def test_legacy_exact_replays_without_json_file_deduplicate(tmp_path):
+    legacy_csv = tmp_path / "legacy.csv"
+    legacy_csv.write_text(
+        "model,version,concurrency,request_rate,task_type,request_throughput\n"
+        "example/tts-1b,v1,1,inf,voice_clone,1.0\n"
+        "example/tts-1b,v1,1,inf,voice_clone,1.0\n"
+    )
+    output = tmp_path / "consolidated.csv"
+    template = tmp_path / "template.csv"
+
+    subprocess.run(
+        [
+            sys.executable,
+            str(CONVERTER),
+            "--legacy-csv",
+            str(legacy_csv),
+            "--output",
+            str(output),
+            "--template",
+            str(template),
+        ],
+        check=True,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+    rows = _read_csv(output)
+    assert len(rows) == 1
+
+
 def _asr_metadata_file(tmp_path):
     path = tmp_path / "asr-metadata.json"
     path.write_text(

@@ -522,6 +522,24 @@ def normalize_task(task):
     return {"custom_voice": "default_voice"}.get(task, task)
 
 
+def _legacy_measurement_fingerprint(row):
+    """Return a stable fingerprint of legacy measurement fields."""
+    fields = (
+        "timestamp_utc",
+        "request_throughput_rps",
+        "audio_throughput_x",
+        "duration_s",
+        "successful_requests",
+        "audio_rtf_mean",
+        "audio_rtf_p95",
+        "audio_ttfp_ms_mean",
+        "audio_duration_s_mean",
+        "audio_underrun_s_mean",
+    )
+    payload = "|".join(f"{field}={row.get(field, '')}" for field in fields)
+    return hashlib.sha1(payload.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
+
+
 def build_legacy_row(r, path, metadata):
     """Build a canonical row from the 3.5 CSV."""
     defaults = metadata.get("legacy_defaults", {})
@@ -592,10 +610,14 @@ def build_legacy_row(r, path, metadata):
     elif legacy_task == "voice_design":
         row["extra_body_json"] = '{"task_type":"VoiceDesign"}'
     row["prefix_caching"] = defaults.get("prefix_caching", "false")
-    row["run_name"] = (
-        f"legacy-3.5-{row['model']}-{row['task_type']}-{row['runtime_version']}-c{row['concurrency']}"
-    )
-    row["benchmark_run_id"] = r.get("json_file", "") or row["run_name"]
+    base_run_name = f"legacy-3.5-{row['model']}-{row['task_type']}-{row['runtime_version']}-c{row['concurrency']}"
+    json_file = r.get("json_file", "")
+    if json_file:
+        row["run_name"] = base_run_name
+        row["benchmark_run_id"] = json_file
+    else:
+        row["run_name"] = f"{base_run_name}-{_legacy_measurement_fingerprint(row)}"
+        row["benchmark_run_id"] = row["run_name"]
     row["notes"] = defaults.get("notes", "Imported from legacy benchmark CSV")
     row["extra_json"] = jdump(
         {
