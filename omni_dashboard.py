@@ -1934,15 +1934,21 @@ def _comparison_table_for_task(
             prepared[key] = _normalize_key(prepared[key])
         if keys:
             prepared = prepared[~prepared[keys].eq("n/a").any(axis=1)]
-        prepared["_key"] = prepared[keys].agg(" | ".join, axis=1)
+        prepared["_key"] = prepared[keys].astype(str).agg(" | ".join, axis=1)
         return prepared
 
     def _normalize_key(series: pd.Series) -> pd.Series:
-        text = series.astype(str).str.strip()
-        numeric = pd.to_numeric(text, errors="coerce")
-        integral = numeric.notna() & (numeric % 1 == 0)
-        text = text.mask(integral, numeric.astype("Int64").astype(str))
-        return text.replace({"nan": "n/a", "None": "n/a", "": "n/a"})
+        def _one(value) -> str:
+            text = str(value).strip()
+            if text.lower() in ("", "nan", "none", "n/a"):
+                return "n/a"
+            try:
+                numeric = float(text)
+            except (TypeError, ValueError):
+                return text
+            return str(int(numeric)) if numeric.is_integer() else text
+
+        return series.map(_one)
 
     base_prepared = _prepare(base)
     comparison_prepared = _prepare(comparison)
