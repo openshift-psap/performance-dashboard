@@ -9,13 +9,39 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-OMNI_DIR = ROOT / "datasets" / "omni"
-TEMPLATE = OMNI_DIR / "consolidated_dashboard_omni_template.csv"
-TTS_TEMPLATE = OMNI_DIR / "consolidated_dashboard_omni_tts_template.csv"
-METADATA = OMNI_DIR / "consolidated_dashboard_omni_metadata.example.json"
-CONVERTER = ROOT / "manual_runs" / "scripts" / "build_consolidated_omni_csv.py"
+TEMPLATES_DIR = ROOT / "manual_runs" / "scripts" / "vllm-omni" / "templates"
+TEMPLATE = TEMPLATES_DIR / "consolidated_dashboard_omni_template.csv"
+TTS_TEMPLATE = TEMPLATES_DIR / "consolidated_dashboard_omni_tts_template.csv"
+CONVERTER = (
+    ROOT / "manual_runs" / "scripts" / "vllm-omni" / "build_consolidated_omni_csv.py"
+)
 
 REQUIRED = {"model", "task_type", "benchmark_tool", "load_generator"}
+
+
+def _metadata_file(tmp_path):
+    path = tmp_path / "metadata.json"
+    path.write_text(
+        json.dumps(
+            {
+                "defaults": {
+                    "source_format": "vllm-omni-bench-json",
+                    "runtime": "vllm-omni",
+                    "benchmark_tool": "vllm-omni-bench-serve",
+                    "load_generator": "vllm-omni-bench-serve",
+                    "task_type": "voice_clone",
+                    "dataset": "seed-tts",
+                    "modality": "audio",
+                    "input_modality": "text",
+                    "output_modality": "audio",
+                    "audio_sample_rate_hz": 24000,
+                    "gpu_count": 1,
+                    "tp": 1,
+                }
+            }
+        )
+    )
+    return path
 
 
 def _read_csv(path):
@@ -82,7 +108,7 @@ def test_converter_smoke(tmp_path):
             "--omni-json",
             str(json_path),
             "--metadata-json",
-            str(METADATA),
+            str(_metadata_file(tmp_path)),
             "--output",
             str(output),
             "--template",
@@ -122,7 +148,7 @@ def test_asr_distinct_measurements_without_run_id(tmp_path):
             "--asr-csv",
             str(input_csv),
             "--metadata-json",
-            str(METADATA),
+            str(_metadata_file(tmp_path)),
             "--output",
             str(output),
             "--template",
@@ -156,7 +182,7 @@ def test_asr_exact_replays_still_deduplicate(tmp_path):
             "--asr-csv",
             str(input_csv),
             "--metadata-json",
-            str(METADATA),
+            str(_metadata_file(tmp_path)),
             "--output",
             str(output),
             "--template",

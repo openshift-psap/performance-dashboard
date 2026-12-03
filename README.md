@@ -280,22 +280,22 @@ When you have code changes:
 
 ## Omni Data Management
 
-The Omni dashboard reads `datasets/omni/consolidated_dashboard_omni.csv` locally, or the `S3_KEY_OMNI` object when `S3_BUCKET` is set. Header-only templates and a converter metadata example are included:
+The Omni dashboard reads `datasets/omni/consolidated_dashboard_omni.csv` locally, or the `S3_KEY_OMNI` object when `S3_BUCKET` is set. Header-only templates are included:
 
-- `datasets/omni/consolidated_dashboard_omni_template.csv`
-- `datasets/omni/consolidated_dashboard_omni_tts_template.csv`
-- `datasets/omni/consolidated_dashboard_omni_metadata.example.json`
+- `manual_runs/scripts/vllm-omni/templates/consolidated_dashboard_omni_template.csv`
+- `manual_runs/scripts/vllm-omni/templates/consolidated_dashboard_omni_tts_template.csv`
 
 Build the staged 77-column TTS CSV:
 
 ```bash
-python manual_runs/scripts/build_omni_tts_csv.py \
+python manual_runs/scripts/vllm-omni/build_omni_tts_csv.py \
   --recipe-root ~/omni-perf-benchmark-recipe \
   --output datasets/omni/consolidated_dashboard_omni.csv
 ```
 
-The older 165-column converter (`build_consolidated_omni_csv.py`) and its
-metadata example remain for the legacy schema/template.
+The older 165-column converter
+(`manual_runs/scripts/vllm-omni/build_consolidated_omni_csv.py`) remains for the
+legacy schema/template.
 
 See `docs/omni-dashboard.md` for the schema, units, dashboard sections, and
 configuration.

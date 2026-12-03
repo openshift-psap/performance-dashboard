@@ -16,8 +16,7 @@ __pycache__/
 !mlperf-data/mlperf-*.csv
 !mlperf-data/summaries/*.csv
 !datasets/summaries/*.csv
-!datasets/omni/*.csv
-!datasets/omni/*.json
+!manual_runs/scripts/vllm-omni/templates/*.csv
 # Populated local dataset contains deployment/MLflow IDs; keep it out of git.
 datasets/omni/consolidated_dashboard_omni.csv
 datasets/omni/consolidated_dashboard_omni.csv.*
@@ -219,8 +218,6 @@ gpt-oss-dynamo-llmd/
 # Log files
 *.log
 logs/
-!datasets/omni/logs/
-!datasets/omni/logs/*.log
 
 # Cache directories
 .cache/

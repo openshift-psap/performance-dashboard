@@ -22,7 +22,7 @@ benchmark runner → local result JSON + logs → MLflow
 
 ## CSV schema
 
-The staged schema is **77 columns**. The canonical header is in `datasets/omni/consolidated_dashboard_omni_tts_template.csv`; the populated CSV is not committed.
+The staged schema is **77 columns**. The canonical header is in `manual_runs/scripts/vllm-omni/templates/consolidated_dashboard_omni_tts_template.csv`; the populated CSV is not committed.
 
 | Group         | Contents                                                                                                                                                                                                                                   |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -41,12 +41,12 @@ Notes:
 - `num_prompts` is **N**, the measured requests per benchmark point, excluding warmups and burn-in.
 - `short_window` is true when the measured duration is below 30 s.
 - Stage columns are blank when the bench JSON has no stage durations.
-- The legacy 165-column template (`consolidated_dashboard_omni_template.csv`) remains for the older converter. The staged dashboard uses the 77-column template.
+- The legacy 165-column template (`manual_runs/scripts/vllm-omni/templates/consolidated_dashboard_omni_template.csv`) remains for the older converter. The staged dashboard uses the 77-column template.
 
 ## Build
 
 ```bash
-python3 manual_runs/scripts/build_omni_tts_csv.py \
+python3 manual_runs/scripts/vllm-omni/build_omni_tts_csv.py \
   --recipe-root ~/omni-perf-benchmark-recipe \
   --output datasets/omni/consolidated_dashboard_omni.csv
 ```

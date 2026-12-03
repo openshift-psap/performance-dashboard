@@ -6,8 +6,8 @@ request-rate + repetition). Blanks are allowed for modality-inapplicable
 fields; the dashboard should filter on modality/task_type.
 
 Usage:
-  python3 build_consolidated_omni_csv.py \
-    --metadata-json datasets/omni/consolidated_dashboard_omni_metadata.example.json \
+  python3 manual_runs/scripts/vllm-omni/build_consolidated_omni_csv.py \
+    [--metadata-json PATH] \
     --omni-json path/to/omni-json/ \
     --legacy-csv path/to/legacy-benchmark_results.csv \
     --output datasets/omni/consolidated_dashboard_omni_legacy.csv
@@ -790,7 +790,8 @@ def main():
         "--output", default="datasets/omni/consolidated_dashboard_omni_legacy.csv"
     )
     ap.add_argument(
-        "--template", default="datasets/omni/consolidated_dashboard_omni_template.csv"
+        "--template",
+        default="manual_runs/scripts/vllm-omni/templates/consolidated_dashboard_omni_template.csv",
     )
     ap.add_argument("--include-calibration", action="store_true")
     ap.add_argument(

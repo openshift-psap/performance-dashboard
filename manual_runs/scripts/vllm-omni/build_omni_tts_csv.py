@@ -10,13 +10,13 @@ Groups:
   3. 3.6 Athena  -- results/athena/benchmark_results.csv Qwen3-TTS CustomVoice rows
 
 Usage:
-  python3 build_omni_tts_csv.py [--recipe-root PATH] [--output PATH]
+  python3 manual_runs/scripts/vllm-omni/build_omni_tts_csv.py [--recipe-root PATH] [--output PATH]
                                 [--template PATH] [--mlflow-runs-json PATH]
 
 Defaults:
   recipe root  ~/omni-perf-benchmark-recipe
   output       <dashboard-repo>/datasets/omni/consolidated_dashboard_omni.csv
-  template     <dashboard-repo>/datasets/omni/consolidated_dashboard_omni_tts_template.csv
+  template     <dashboard-repo>/manual_runs/scripts/vllm-omni/templates/consolidated_dashboard_omni_tts_template.csv
 
 --mlflow-runs-json is optional. Pass a saved MLflow runs/search response to
 fill run IDs that are not present in the local metadata files.
@@ -35,7 +35,11 @@ import sys
 DEFAULT_RECIPE_ROOT = os.path.expanduser("~/omni-perf-benchmark-recipe")
 
 TEMPLATE_REL = os.path.join(
-    "datasets", "omni", "consolidated_dashboard_omni_tts_template.csv"
+    "manual_runs",
+    "scripts",
+    "vllm-omni",
+    "templates",
+    "consolidated_dashboard_omni_tts_template.csv",
 )
 OUTPUT_REL = os.path.join("datasets", "omni", "consolidated_dashboard_omni.csv")
 
@@ -922,7 +926,14 @@ def build_athena(recipe_root, header, mlflow_index=None):
 
 def dashboard_repo_root():
     """Return the dashboard repository root."""
-    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    path = os.path.dirname(os.path.abspath(__file__))
+    while True:
+        if os.path.isdir(os.path.join(path, "manual_runs", "scripts")):
+            return path
+        parent = os.path.dirname(path)
+        if parent == path:
+            return os.getcwd()
+        path = parent
 
 
 def usage():
