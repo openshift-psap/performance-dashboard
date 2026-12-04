@@ -403,5 +403,77 @@ def test_asr_offline_run_is_not_labeled_as_benchmark_tool(tmp_path):
     assert row["load_generator"] == "offline"
 
 
+def test_legacy_configuration_distinguishes_rows(tmp_path):
+    legacy_csv = tmp_path / "legacy.csv"
+    legacy_csv.write_text(
+        "model,version,concurrency,request_rate,task_type,request_throughput,tp\n"
+        "example/tts-1b,v1,1,inf,voice_clone,1.0,1\n"
+        "example/tts-1b,v1,1,inf,voice_clone,1.0,2\n"
+    )
+    output = tmp_path / "consolidated.csv"
+    template = tmp_path / "template.csv"
+
+    subprocess.run(
+        [
+            sys.executable,
+            str(CONVERTER),
+            "--legacy-csv",
+            str(legacy_csv),
+            "--output",
+            str(output),
+            "--template",
+            str(template),
+        ],
+        check=True,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+    rows = _read_csv(output)
+    assert len(rows) == 2
+    assert len({row["run_name"] for row in rows}) == 2
+
+
+def test_asr_numeric_zero_is_not_replaced_by_default(tmp_path):
+    input_json = tmp_path / "asr.json"
+    input_json.write_text(
+        json.dumps(
+            {
+                "model": "example/asr-1b",
+                "wer": 10.0,
+                "wer_ci_lower": 0,
+                "wer_ci_upper": 2,
+            }
+        )
+    )
+    metadata = tmp_path / "metadata.json"
+    metadata.write_text(json.dumps({"asr_defaults": {"wer_ci_lower": 2}}))
+    output = tmp_path / "consolidated.csv"
+    template = tmp_path / "template.csv"
+
+    subprocess.run(
+        [
+            sys.executable,
+            str(CONVERTER),
+            "--asr-json",
+            str(input_json),
+            "--metadata-json",
+            str(metadata),
+            "--output",
+            str(output),
+            "--template",
+            str(template),
+        ],
+        check=True,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+    row = _read_csv(output)[0]
+    assert row["wer_ci_lower"] == "0"
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

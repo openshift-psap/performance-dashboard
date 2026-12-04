@@ -525,6 +525,9 @@ def normalize_task(task):
 def _legacy_measurement_fingerprint(row):
     """Return a stable fingerprint of legacy measurement fields."""
     fields = [
+        "tp",
+        "accelerator",
+        "runtime_args",
         "timestamp_utc",
         "num_prompts",
         "request_rate",
@@ -719,7 +722,8 @@ def build_asr_row(r, path, metadata):
     row.update({k: v for k, v in defaults.items() if k in row})
 
     def _value(alias, field):
-        return pick(r, ASR_ALIASES[alias]) or row.get(field, "")
+        value = pick(r, ASR_ALIASES[alias])
+        return value if value not in (None, "") else row.get(field, "")
 
     row["schema_version"] = defaults.get("schema_version", SCHEMA_VERSION)
     row["source_format"] = "asr-csv"
