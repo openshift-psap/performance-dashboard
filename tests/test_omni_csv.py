@@ -375,5 +375,33 @@ def test_asr_defaults_survive_missing_source_columns(tmp_path):
     assert row["cluster"] == "hera"
 
 
+def test_asr_offline_run_is_not_labeled_as_benchmark_tool(tmp_path):
+    input_csv = tmp_path / "asr.csv"
+    input_csv.write_text("model,wer,benchmark_tool\nexample/asr-1b,10.0,asr-bench\n")
+    output = tmp_path / "consolidated.csv"
+    template = tmp_path / "template.csv"
+
+    subprocess.run(
+        [
+            sys.executable,
+            str(CONVERTER),
+            "--asr-csv",
+            str(input_csv),
+            "--output",
+            str(output),
+            "--template",
+            str(template),
+        ],
+        check=True,
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+
+    row = _read_csv(output)[0]
+    assert row["benchmark_tool"] == "asr-bench"
+    assert row["load_generator"] == "offline"
+
+
 if __name__ == "__main__":
     pytest.main([__file__])

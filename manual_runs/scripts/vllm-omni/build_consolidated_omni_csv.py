@@ -743,9 +743,7 @@ def build_asr_row(r, path, metadata):
         "benchmark_tool_version", "benchmark_tool_version"
     )
     row["load_generator"] = (
-        pick(r, ASR_ALIASES["load_generator"])
-        or row.get("load_generator")
-        or row["benchmark_tool"]
+        pick(r, ASR_ALIASES["load_generator"]) or row.get("load_generator") or "offline"
     )
     row["dataset"] = _value("dataset", "dataset")
     row["dataset_split"] = _value("dataset_split", "dataset_split")
