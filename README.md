@@ -1,6 +1,6 @@
 # AI Inference Performance Dashboard
 
-A comprehensive performance analysis dashboard for AI inference benchmarks including RHAIIS (Red Hat AI Inference Server), LLM-D (disaggregated LLM inference), and MLPerf submissions. This dashboard provides interactive visualizations and analysis of AI model performance across different accelerators, versions, and configurations.
+A comprehensive performance analysis dashboard for AI inference benchmarks including RHAIIS (Red Hat AI Inference Server), LLM-D (disaggregated LLM inference), vLLM-Omni (speech-in, speech-out, and text), and MLPerf submissions. This dashboard provides interactive visualizations and analysis of AI model performance across different accelerators, versions, and configurations.
 
 ## Features
 
@@ -23,6 +23,14 @@ A comprehensive performance analysis dashboard for AI inference benchmarks inclu
   - Detailed metrics and summary statistics
 - **Performance Plots**: Interactive visualizations with multiple Y-axis metric options
 - **Runtime Configuration Tracking**: View server configurations and deployment parameters
+
+### Omni Dashboard
+
+- **Speech, ASR, and text views**: Filter one consolidated CSV by modality, task type, load generator, model, runtime, accelerator, and concurrency
+- **Speech-out metrics**: Audio TTFP, RTF, underrun, audio throughput, and streaming continuity
+- **ASR metrics**: WER, RTFx, transcription throughput, and input-audio duration
+- **Text metrics**: TTFT, TPOT, ITL, E2EL, and token throughput
+- **Extensible schema**: One row per benchmark point; modality-inapplicable fields may be blank, and future metrics live in `extra_json`
 
 ### MLPerf Dashboard
 
@@ -283,6 +291,28 @@ When you have code changes:
 
 2. **Consolidate data**: Merge new results with existing CSV file
 
+## Omni Data Management
+
+The Omni dashboard reads `datasets/omni/consolidated_dashboard_omni.csv` locally, or the `S3_KEY_OMNI` object when `S3_BUCKET` is set. Header-only templates are included:
+
+- `manual_runs/scripts/vllm-omni/templates/consolidated_dashboard_omni_template.csv`
+- `manual_runs/scripts/vllm-omni/templates/consolidated_dashboard_omni_tts_template.csv`
+
+Build the staged 77-column TTS CSV:
+
+```bash
+python manual_runs/scripts/vllm-omni/build_omni_tts_csv.py \
+  --recipe-root ~/omni-perf-benchmark-recipe \
+  --output datasets/omni/consolidated_dashboard_omni.csv
+```
+
+The older 165-column converter
+(`manual_runs/scripts/vllm-omni/build_consolidated_omni_csv.py`) remains for the
+legacy schema/template.
+
+See `docs/omni-dashboard.md` for the schema, units, dashboard sections, and
+configuration.
+
 ## MLPerf Data Management
 
 ### MLPerf CSV Files
@@ -382,14 +412,15 @@ See [tests/README.md](tests/README.md) for detailed test documentation.
 
 The dashboard can load CSV data directly from an AWS S3 bucket instead of local files. This is useful for production deployments where data is updated externally.
 
-| Variable                | Description                               | Default                      |
-| ----------------------- | ----------------------------------------- | ---------------------------- |
-| `S3_BUCKET`             | S3 bucket name (enables S3 mode when set) | _(none)_                     |
-| `S3_KEY`                | Path to RHAIIS CSV in bucket              | `consolidated_dashboard.csv` |
-| `S3_KEY_LLMD`           | Path to LLM-D CSV in bucket               | `llmd-dashboard.csv`         |
-| `S3_REGION`             | AWS region                                | `us-east-1`                  |
-| `AWS_ACCESS_KEY_ID`     | AWS access key (for private buckets)      | _(none)_                     |
-| `AWS_SECRET_ACCESS_KEY` | AWS secret key (for private buckets)      | _(none)_                     |
+| Variable                | Description                               | Default                           |
+| ----------------------- | ----------------------------------------- | --------------------------------- |
+| `S3_BUCKET`             | S3 bucket name (enables S3 mode when set) | _(none)_                          |
+| `S3_KEY`                | Path to RHAIIS CSV in bucket              | `consolidated_dashboard.csv`      |
+| `S3_KEY_LLMD`           | Path to LLM-D CSV in bucket               | `llmd-dashboard.csv`              |
+| `S3_KEY_OMNI`           | Path to Omni CSV in bucket                | `consolidated_dashboard_omni.csv` |
+| `S3_REGION`             | AWS region                                | `us-east-1`                       |
+| `AWS_ACCESS_KEY_ID`     | AWS access key (for private buckets)      | _(none)_                          |
+| `AWS_SECRET_ACCESS_KEY` | AWS secret key (for private buckets)      | _(none)_                          |
 
 **Behavior:**
 
@@ -406,6 +437,7 @@ export AWS_SECRET_ACCESS_KEY='your-secret'
 export S3_BUCKET='your-s3-bucket'
 export S3_KEY='location of the consolidated-dashboard.csv file in the bucket'
 export S3_KEY_LLMD='location of the llmd-dashboard.csv file in the bucket'
+export S3_KEY_OMNI='location of the consolidated_dashboard_omni.csv file in the bucket'
 export S3_REGION='us-east-1'
 
 # Run the dashboard
