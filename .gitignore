@@ -16,6 +16,13 @@ __pycache__/
 !mlperf-data/mlperf-*.csv
 !mlperf-data/summaries/*.csv
 !datasets/summaries/*.csv
+!manual_runs/scripts/vllm-omni/templates/*.csv
+# Populated local datasets and builder outputs contain deployment/MLflow IDs; keep them out of git.
+datasets/omni/consolidated_dashboard_omni.csv
+datasets/omni/consolidated_dashboard_omni.csv.*
+datasets/omni/consolidated_dashboard_omni_legacy.csv
+datasets/omni/consolidated_dashboard_omni_legacy.csv.*
+datasets/omni/logs/
 vllm-cpu-perf-eval/
 
 # Ignore large original dataset files in datasets/ (pkl, parquet, npy)
