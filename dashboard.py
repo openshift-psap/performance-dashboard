@@ -132,14 +132,7 @@ pio.templates["plotly_white_light"] = pio.templates["plotly_white"]
 pio.templates["plotly_white_light"].layout.update(_light_hover.layout)
 pio.templates.default = "plotly_white_light"
 
-# Import MLPerf dashboard
-try:
-    from mlperf_datacenter import render_mlperf_dashboard
-
-    MLPERF_AVAILABLE = True
-except ImportError:
-    MLPERF_AVAILABLE = False
-    print("Warning: mlperf_datacenter module not found. MLPerf view will be disabled.")
+MLPERF_DASHBOARD_URL = "https://mlperf-dashboard-final-50577619532.us-west1.run.app"
 
 # Import LLM-D dashboard
 try:
@@ -12718,6 +12711,43 @@ def render_filtered_data_section(filtered_df, per_turn_df=None, use_expander=Tru
                 st.info("No log available for the selected row (missing UUID).")
 
 
+def _render_mlperf_handoff(show_notice=False):
+    """Open the MLCommons dashboard and show the donation notice beside the link."""
+    with st.container(key="mlperf_handoff"):
+        st.link_button(
+            "MLPerf Dashboard",
+            MLPERF_DASHBOARD_URL,
+            help="Open the MLCommons dashboard in a new tab.",
+            icon=":material/open_in_new:",
+            width="stretch",
+        )
+        hidden = "" if show_notice else " hidden"
+        st.html(
+            f'<p class="mlperf-handoff-notice" style="font-size:0.85rem" role="status"{hidden}>'
+            "The PSAP team at Red Hat donated the MLPerf Dashboard to MLCommons, "
+            "which now updates and maintains it.</p>"
+        )
+        _stc.html(
+            """
+<script>
+(function() {
+    const doc = parent.document;
+    doc.removeEventListener("click", doc._showMlperfHandoff);
+    doc._showMlperfHandoff = (event) => {
+        const link = event.target.closest(".st-key-mlperf_handoff a");
+        if (link) {
+            link.closest(".st-key-mlperf_handoff")
+                .querySelector(".mlperf-handoff-notice").hidden = false;
+        }
+    };
+    doc.addEventListener("click", doc._showMlperfHandoff);
+})();
+</script>
+""",
+            height=0,
+        )
+
+
 def render_sidebar_header():
     """Render the sidebar header with logo, title, and view selector."""
     with st.sidebar:
@@ -12733,9 +12763,8 @@ def render_sidebar_header():
         else:
             st.markdown("**Performance Dashboard**")
 
+        show_mlperf_notice = st.query_params.get("view") == "MLPerf Dashboard"
         view_options = ["RHAIIS Dashboard"]
-        if MLPERF_AVAILABLE:
-            view_options.append("MLPerf Dashboard")
         if LLMD_AVAILABLE:
             view_options.append("LLM-D Dashboard")
         if CPU_AVAILABLE:
@@ -12761,12 +12790,15 @@ def render_sidebar_header():
                 horizontal=False,
                 label_visibility="collapsed",
             )
-            st.session_state.selected_view = selected_view
-            if st.query_params.get("view") != selected_view:
-                st.query_params["view"] = selected_view
-            st.markdown("---")
         else:
-            st.session_state.selected_view = view_options[0]
+            selected_view = view_options[0]
+
+        st.session_state.selected_view = selected_view
+        if st.query_params.get("view") != selected_view:
+            st.query_params["view"] = selected_view
+
+        _render_mlperf_handoff(show_notice=show_mlperf_notice)
+        st.markdown("---")
 
 
 def render_confidentiality_notice():
@@ -12803,7 +12835,6 @@ if "view" in st.query_params and "dashboard_view_selector" not in st.session_sta
     view_from_url = st.query_params["view"]
     if view_from_url in [
         "RHAIIS Dashboard",
-        "MLPerf Dashboard",
         "LLM-D Dashboard",
         "vLLM CPU Dashboard",
         "Omni Dashboard",
@@ -12850,95 +12881,6 @@ if previous_view != selected_view and previous_view is not None:
 
 # Update previous view
 st.session_state.previous_view = selected_view
-
-# If MLPerf view is selected, render MLPerf dashboard and exit
-if MLPERF_AVAILABLE and selected_view == "MLPerf Dashboard":
-    # Version mapping
-    mlperf_versions = {
-        "v6.0": "mlperf-data/mlperf-6.0.csv",
-        "v5.1": "mlperf-data/mlperf-5.1.csv",
-        "v5.0": "mlperf-data/mlperf-5.0.csv",
-    }
-
-    render_mlperf_dashboard(mlperf_versions)
-
-    # Auto-collapse sidebar + hamburger icon for MLPerf view
-    _stc.html(
-        """
-<script>
-(function() {
-    var doc = parent.document;
-
-    // --- Click-to-close sidebar ---
-    if (doc._sidebarClickClose) {
-        doc.removeEventListener('click', doc._sidebarClickClose);
-    }
-    if (doc._clickCloseTimeout) {
-        clearTimeout(doc._clickCloseTimeout);
-    }
-    doc._sidebarClickClose = function(e) {
-        var sb = doc.querySelector('[data-testid="stSidebar"]');
-        if (!sb || sb.getAttribute('aria-expanded') !== 'true') return;
-        var main = doc.querySelector('[data-testid="stMain"]');
-        if (!main || !main.contains(e.target)) return;
-        setTimeout(function() {
-            var sb2 = doc.querySelector('[data-testid="stSidebar"]');
-            if (!sb2 || sb2.getAttribute('aria-expanded') !== 'true') return;
-            var closeBtn = sb2.querySelector('[data-testid="stSidebarHeader"] button')
-                        || sb2.querySelector('button[kind="headerNoPadding"]')
-                        || sb2.querySelector('button[kind="header"]');
-            if (closeBtn) closeBtn.click();
-        }, 0);
-    };
-    var clickDelay = doc._clickCloseInitialized ? 0 : 1500;
-    doc._clickCloseInitialized = true;
-    doc._clickCloseTimeout = setTimeout(function() {
-        doc.addEventListener('click', doc._sidebarClickClose);
-    }, clickDelay);
-
-    // --- Hamburger icon replacement ---
-    if (doc._hamburgerInterval) clearInterval(doc._hamburgerInterval);
-    function scan() {
-        var sb = doc.querySelector('[data-testid="stSidebar"]');
-        if (sb) {
-            var hdr = sb.querySelector('[data-testid="stSidebarHeader"] button')
-                   || sb.querySelector('button[kind="headerNoPadding"]')
-                   || sb.querySelector('button[kind="header"]');
-            if (hdr) {
-                hdr.classList.add('hamburger-btn');
-                hdr.setAttribute('data-tooltip', 'Collapse sidebar');
-            }
-        }
-        var sidebarOpen = sb && sb.getAttribute('aria-expanded') === 'true';
-        if (!sidebarOpen) {
-            var header = doc.querySelector('[data-testid="stHeader"]');
-            if (header) {
-                var firstBtn = header.querySelector('button');
-                if (firstBtn) {
-                    firstBtn.classList.add('hamburger-btn');
-                    firstBtn.setAttribute('data-tooltip', 'Expand sidebar');
-                    if (!firstBtn.classList.contains('hamburger-pulse')) {
-                        firstBtn.classList.add('hamburger-pulse');
-                    }
-                }
-            }
-        }
-        // Remove pulse when sidebar is open
-        if (sidebarOpen && sb) {
-            var hdrBtn = sb.querySelector('[data-testid="stSidebarHeader"] button')
-                      || sb.querySelector('button[kind="headerNoPadding"]')
-                      || sb.querySelector('button[kind="header"]');
-            if (hdrBtn) hdrBtn.classList.remove('hamburger-pulse');
-        }
-    }
-    scan();
-    doc._hamburgerInterval = setInterval(scan, 500);
-})();
-</script>
-""",
-        height=0,
-    )
-    st.stop()  # Stop execution here, don't load RHAIIS data
 
 # If LLM-D view is selected, render LLM-D dashboard and exit
 if LLMD_AVAILABLE and selected_view == "LLM-D Dashboard":
