@@ -388,7 +388,7 @@ def _available_overview_versions(versions):
     )
 
 
-def _overview_source_version_series(df):
+def _source_version_series(df):
     """Return each row's original version before suffixes were split into labels."""
     versions = df["version"].astype("string").str.strip()
     if "legacy_version" not in df.columns:
@@ -405,7 +405,7 @@ def _overview_version_mask(df, versions):
         for version in versions
         if version is not None and not pd.isna(version)
     }
-    return _overview_source_version_series(df).isin(exact_versions)
+    return _source_version_series(df).isin(exact_versions)
 
 
 def _overview_rows_for_versions(df, versions):
@@ -2857,7 +2857,7 @@ def render_competitive_analysis_section(df):
 def render_overview_section(df):
     """Render the Overview page — executive summary of the latest release."""
     available_versions = _available_overview_versions(
-        _overview_source_version_series(df).dropna().unique()
+        _source_version_series(df).dropna().unique()
     )
     if len(available_versions) < 2:
         st.header("Overview")
@@ -5612,6 +5612,47 @@ def render_performance_plots_section(filtered_df, per_turn_df=None, use_expander
             pass  # Outside Streamlit session context — no-op
 
 
+def _latest_pareto_points(results):
+    """Select one benchmark sweep per Pareto trace and one point per concurrency."""
+    if not results:
+        return results
+
+    points = pd.DataFrame(results)
+    points["run_start"] = pd.to_numeric(points["run_start"], errors="coerce")
+    points["run_id"] = (
+        points["run_id"]
+        .astype("string")
+        .str.strip()
+        .replace("", pd.NA)
+        .fillna(points["run_start"].astype("string"))
+        .fillna("")
+    )
+
+    legend_columns = ["model", "version", "hw", "parallelism_label", "isl_osl"]
+    selected = []
+    for _, trace in points.groupby(legend_columns, sort=False, dropna=False):
+        if trace["run_id"].nunique() == 1 and trace["conc"].is_unique:
+            selected.extend(trace.index)
+            continue
+
+        runs = trace.groupby("run_id", sort=False)
+        # Some imports assign a separate ID to each concurrency measurement.
+        # Keep those curves intact by selecting the latest point at each level.
+        if runs["conc"].nunique().gt(1).any():
+            run_starts = runs["run_start"].min()
+            latest_run = run_starts.sort_values(ascending=False, kind="stable").index[0]
+            trace = runs.get_group(latest_run)
+
+        latest_points = trace.sort_values("run_start", ascending=False, kind="stable")
+        selected.extend(latest_points.drop_duplicates("conc").index)
+
+    return (
+        points.loc[sorted(selected)]
+        .drop(columns=["run_id", "run_start"])
+        .to_dict("records")
+    )
+
+
 def load_pareto_data(csv_file_path, preloaded_df=None):
     """Load benchmark results from CSV file or S3 for Pareto analysis.
 
@@ -5623,7 +5664,7 @@ def load_pareto_data(csv_file_path, preloaded_df=None):
         preloaded_df: Optional pre-loaded DataFrame to reuse.
 
     Returns:
-        List of result dictionaries for Pareto tradeoff analysis.
+        List of result dictionaries for the latest Pareto curves.
     """
     try:
         if preloaded_df is not None:
@@ -5640,15 +5681,19 @@ def load_pareto_data(csv_file_path, preloaded_df=None):
         else:
             df = pd.read_csv(csv_file_path)
 
-        # Strip whitespace from string columns
-        for col in df.select_dtypes(include=["object"]).columns:
-            df[col] = df[col].str.strip()
+        if "version" in df:
+            df["version"] = _source_version_series(df).fillna("")
+
+        for col in ("accelerator", "model"):
+            if col in df and pd.api.types.is_string_dtype(df[col].dtype):
+                df[col] = df[col].str.strip()
 
         results = []
 
         for _, row in df.iterrows():
             # Map accelerator to hardware label
             hw = row.get("accelerator", "")
+            hw = hw.upper() if pd.notna(hw) else ""
 
             # Calculate throughput per GPU using total GPU count (TP * DP)
             raw_tp = row.get("TP", 1)
@@ -5721,11 +5766,13 @@ def load_pareto_data(csv_file_path, preloaded_df=None):
                 "isl": int(prompt_toks) if pd.notna(prompt_toks) else 0,
                 "osl": int(output_toks) if pd.notna(output_toks) else 0,
                 "isl_osl": isl_osl,
+                "run_id": row.get("uuid"),
+                "run_start": row.get("guidellm_start_time_ms"),
             }
 
             results.append(result)
 
-        return results
+        return _latest_pareto_points(results)
 
     except FileNotFoundError:
         st.error(f"CSV file not found: {csv_file_path}")
@@ -15044,7 +15091,7 @@ def main():
                     ):
                         if section_name == "🏠 Overview":
                             available_overview_versions = _available_overview_versions(
-                                _overview_source_version_series(df).dropna().unique()
+                                _source_version_series(df).dropna().unique()
                             )
                             first_pair = _default_overview_pair(
                                 available_overview_versions
