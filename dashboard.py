@@ -11720,7 +11720,7 @@ def _render_mlperf_handoff(show_notice=False):
         st.link_button(
             "MLPerf Dashboard",
             MLPERF_DASHBOARD_URL,
-            help="Open the MLCommons dashboard in a new tab.",
+            type="tertiary",
             icon=":material/open_in_new:",
             width="stretch",
         )
@@ -11773,6 +11773,7 @@ def render_sidebar_header():
         if CPU_AVAILABLE:
             view_options.append("vLLM CPU Dashboard")
 
+        view_navigation = st.container(key="dashboard_view_navigation")
         if len(view_options) > 1:
             # Pre-populate the widget key so we never need the `index`
             # param (which can conflict with the key and eat the first click).
@@ -11782,7 +11783,7 @@ def render_sidebar_header():
                     current_view if current_view in view_options else view_options[0]
                 )
 
-            selected_view = st.radio(
+            selected_view = view_navigation.radio(
                 "Select View:",
                 options=view_options,
                 key="dashboard_view_selector",
@@ -11796,7 +11797,8 @@ def render_sidebar_header():
         if st.query_params.get("view") != selected_view:
             st.query_params["view"] = selected_view
 
-        _render_mlperf_handoff(show_notice=show_mlperf_notice)
+        with view_navigation:
+            _render_mlperf_handoff(show_notice=show_mlperf_notice)
         st.markdown("---")
 
 
