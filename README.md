@@ -26,12 +26,8 @@ A comprehensive performance analysis dashboard for AI inference benchmarks inclu
 
 ### MLPerf Dashboard
 
-- **Multi-Version Support**: Compare MLPerf v5.0 and v5.1 submissions
-- **Benchmark Comparisons**: Analyze performance across different models and scenarios
-- **Normalized Result Analysis**: Compare systems with different accelerator counts
-- **Dataset Representation**: View token length distributions for evaluation datasets
-- **Offline vs Server Comparison**: Analyze performance degradation between scenarios
-- **Cross-Version Analysis**: Track how systems perform across MLPerf versions
+Red Hat's PSAP team donated the MLPerf Dashboard to MLCommons, which now updates and maintains it.
+[Open the MLPerf Dashboard](https://mlperf-dashboard-final-50577619532.us-west1.run.app).
 
 ## Key Metrics Analyzed
 
@@ -120,7 +116,7 @@ performance-dashboard/
    ```
 
 5. **Access**: Open http://localhost:8501 in your browser
-   - Use the sidebar to switch between "RHAIIS Dashboard", "LLM-D Dashboard", and "MLPerf Dashboard" views
+   - Switch between local views in the sidebar. Select **MLPerf Dashboard** to open the MLCommons dashboard in a new tab.
 
 ### Development Environment Setup
 
