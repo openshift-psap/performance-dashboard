@@ -14388,6 +14388,18 @@ def main():
                     ]
                     if not label_default and not baseline_pairs and not baseline_labels:
                         label_default = unlabeled_default
+                    else:
+                        added_versions = set(selected_versions).difference(
+                            st.session_state.get(
+                                "_persisted_versions", selected_versions
+                            )
+                        )
+                        label_default.extend(
+                            key
+                            for key in unlabeled_default
+                            if pair_values[key][0] in added_versions
+                            and key not in label_default
+                        )
                 st.session_state[label_key] = label_default
                 selected_pair_keys = st.multiselect(
                     "Select Label(s) by Release",
