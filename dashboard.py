@@ -4969,6 +4969,47 @@ def render_performance_plots_section(filtered_df, per_turn_df=None, use_expander
             return  # Query params are unavailable outside an active Streamlit run.
 
 
+def _latest_pareto_points(results):
+    """Select one benchmark sweep per Pareto trace and one point per concurrency."""
+    if not results:
+        return results
+
+    points = pd.DataFrame(results)
+    points["run_start"] = pd.to_numeric(points["run_start"], errors="coerce")
+    points["run_id"] = (
+        points["run_id"]
+        .astype("string")
+        .str.strip()
+        .replace("", pd.NA)
+        .fillna(points["run_start"].astype("string"))
+        .fillna("")
+    )
+
+    legend_columns = ["model", "version", "hw", "parallelism_label", "isl_osl"]
+    selected = []
+    for _, trace in points.groupby(legend_columns, sort=False, dropna=False):
+        if trace["run_id"].nunique() == 1 and trace["conc"].is_unique:
+            selected.extend(trace.index)
+            continue
+
+        runs = trace.groupby("run_id", sort=False)
+        # Some imports assign a separate ID to each concurrency measurement.
+        # Keep those curves intact by selecting the latest point at each level.
+        if runs["conc"].nunique().gt(1).any():
+            run_starts = runs["run_start"].min()
+            latest_run = run_starts.sort_values(ascending=False, kind="stable").index[0]
+            trace = runs.get_group(latest_run)
+
+        latest_points = trace.sort_values("run_start", ascending=False, kind="stable")
+        selected.extend(latest_points.drop_duplicates("conc").index)
+
+    return (
+        points.loc[sorted(selected)]
+        .drop(columns=["run_id", "run_start"])
+        .to_dict("records")
+    )
+
+
 def load_pareto_data(csv_file_path, preloaded_df=None):
     """Load benchmark results from CSV file or S3 for Pareto analysis.
 
@@ -4980,7 +5021,7 @@ def load_pareto_data(csv_file_path, preloaded_df=None):
         preloaded_df: Optional pre-loaded DataFrame to reuse.
 
     Returns:
-        List of result dictionaries for Pareto tradeoff analysis.
+        List of result dictionaries for the latest Pareto curves.
     """
     try:
         if preloaded_df is not None:
@@ -4997,15 +5038,16 @@ def load_pareto_data(csv_file_path, preloaded_df=None):
         else:
             df = pd.read_csv(csv_file_path)
 
-        # Strip whitespace from string columns
-        for col in df.select_dtypes(include=["object"]).columns:
-            df[col] = df[col].str.strip()
+        for col in ("accelerator", "model", "version"):
+            if col in df and pd.api.types.is_string_dtype(df[col].dtype):
+                df[col] = df[col].str.strip()
 
         results = []
 
         for _, row in df.iterrows():
             # Map accelerator to hardware label
             hw = row.get("accelerator", "")
+            hw = hw.upper() if pd.notna(hw) else ""
 
             # Calculate throughput per GPU using total GPU count (TP * DP)
             raw_tp = row.get("TP", 1)
@@ -5078,11 +5120,13 @@ def load_pareto_data(csv_file_path, preloaded_df=None):
                 "isl": int(prompt_toks) if pd.notna(prompt_toks) else 0,
                 "osl": int(output_toks) if pd.notna(output_toks) else 0,
                 "isl_osl": isl_osl,
+                "run_id": row.get("uuid"),
+                "run_start": row.get("guidellm_start_time_ms"),
             }
 
             results.append(result)
 
-        return results
+        return _latest_pareto_points(results)
 
     except FileNotFoundError:
         st.error(f"CSV file not found: {csv_file_path}")
