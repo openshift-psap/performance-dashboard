@@ -897,6 +897,31 @@ def get_app_css():
         gap: 0.15rem !important;
     }
 
+    /* Match the dashboard selector rows while keeping MLPerf a native link. */
+    [data-testid="stSidebar"] .st-key-dashboard_view_navigation,
+    [data-testid="stSidebar"] .st-key-mlperf_handoff {
+        gap: 0 !important;
+    }
+    [data-testid="stSidebar"] .st-key-mlperf_handoff a {
+        justify-content: flex-start;
+        min-height: 0;
+        padding: 0;
+        border: 0;
+    }
+    /* Newer Streamlit versions center the contents in a separate flex wrapper. */
+    [data-testid="stSidebar"] .st-key-mlperf_handoff a > div {
+        justify-content: flex-start;
+    }
+    [data-testid="stSidebar"] .st-key-mlperf_handoff a span:has(> [data-testid="stIconMaterial"]),
+    [data-testid="stSidebar"] .st-key-mlperf_handoff a [data-testid="stIconMaterial"] {
+        width: 1rem;
+        height: 1rem;
+        font-size: 1rem;
+    }
+    [data-testid="stSidebar"] .st-key-mlperf_handoff [data-testid="stElementContainer"]:has(> iframe) {
+        display: none;
+    }
+
     [data-testid="stSidebar"] .sidebar-logo {
         display: flex;
         align-items: center;
