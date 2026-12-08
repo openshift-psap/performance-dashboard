@@ -58,7 +58,6 @@ from dashboard_taxonomy import (
     uses_legacy_methodology,
     version_label_pair_mask,
 )
-from intelliconfig import render_intelliconfig_section
 
 # ── Regression threshold policy ─────────────────────────────────
 # P50/central metrics: throughput and the E2E latency median.
@@ -12992,7 +12991,6 @@ def main():
             "⚙️ Runtime Server Configs": "runtime_configs",
             "📋 View Logs": "view_logs",
             "📄 Filtered Data": "filtered_data",
-            "💡 IntelliConfig": "intelliconfig",
             "🔍 Competitive Analysis": "competitive_analysis",
         }
         SLUG_TO_SECTION = {v: k for k, v in SECTION_TO_SLUG.items()}
@@ -13723,7 +13721,6 @@ def main():
         "📈 Performance Trends",
         "🔄 Pareto Tradeoff Analysis",
         "🌱 Energy Computation",
-        "💡 IntelliConfig",
     }
     _active = st.session_state.get("active_section", "🏠 Overview")
     _show_global_filters = _active not in SECTIONS_WITHOUT_GLOBAL_FILTERS
@@ -15021,7 +15018,6 @@ def main():
             section_list.append("💰 Cost Analysis")
         if selected_profile != "Custom ISL/OSL":
             section_list.append("🌱 Energy Computation")
-        section_list.append("💡 IntelliConfig")
         section_list.append("⚙️ Runtime Server Configs")
         section_list.append("📋 View Logs")
         section_list.append("📄 Filtered Data")
@@ -15055,7 +15051,6 @@ def main():
             (
                 "Tools",
                 [
-                    "💡 IntelliConfig",
                     "🔄 Pareto Tradeoff Analysis",
                     "⚙️ Runtime Server Configs",
                     "📋 View Logs",
@@ -15150,8 +15145,6 @@ def main():
                 )
             elif sel == "🌱 Energy Computation":
                 render_energy_carbon_methodology_section(df, use_expander=False)
-            elif sel == "💡 IntelliConfig":
-                render_intelliconfig_section(df)
             elif sel == "⚙️ Runtime Server Configs":
                 render_runtime_configs_section(filtered_df, use_expander=False)
             elif sel == "📋 View Logs":
@@ -15459,8 +15452,7 @@ _stc.html(
     var NO_COLLAPSE_SECTIONS = [
         "\U0001f3e0 Overview",
         "\U0001f50d Competitive Analysis",
-        "\U0001f4c8 Performance Trends",
-        "\U0001f4a1 IntelliConfig"
+        "\U0001f4c8 Performance Trends"
     ];
     var collapseEnabled = NO_COLLAPSE_SECTIONS.indexOf(currentSection) === -1;
 
