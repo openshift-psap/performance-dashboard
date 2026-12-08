@@ -908,11 +908,14 @@ def get_app_css():
         padding: 0;
         border: 0;
     }
-    [data-testid="stSidebar"] .st-key-mlperf_handoff a > span {
+    /* Newer Streamlit versions center the contents in a separate flex wrapper. */
+    [data-testid="stSidebar"] .st-key-mlperf_handoff a > div {
+        justify-content: flex-start;
+    }
+    [data-testid="stSidebar"] .st-key-mlperf_handoff a span:has(> [data-testid="stIconMaterial"]),
+    [data-testid="stSidebar"] .st-key-mlperf_handoff a [data-testid="stIconMaterial"] {
         width: 1rem;
         height: 1rem;
-    }
-    [data-testid="stSidebar"] .st-key-mlperf_handoff a [data-testid="stIconMaterial"] {
         font-size: 1rem;
     }
     [data-testid="stSidebar"] .st-key-mlperf_handoff [data-testid="stElementContainer"]:has(> iframe) {
