@@ -5604,63 +5604,123 @@ def render_performance_plots_section(filtered_df, per_turn_df=None, use_expander
             pass  # Outside Streamlit session context — no-op
 
 
-def _latest_pareto_points(results):
-    """Select one benchmark sweep per Pareto trace and one point per concurrency."""
-    if not results:
-        return results
+PARETO_TRACE_COLUMNS = ["model", "version", "hw", "parallelism_label"]
+PARETO_FILTER_KEYS = {
+    "par_model": "pareto_model_select",
+    "par_versions": "pareto_version_select",
+    "par_profile": "pareto_isl_osl_select",
+    "par_hw": "pareto_hw_select",
+    "par_tput": "pareto_throughput_metric",
+}
 
-    points = pd.DataFrame(results)
-    points["run_start"] = pd.to_numeric(points["run_start"], errors="coerce")
-    points["run_id"] = (
-        points["run_id"]
+
+def _latest_pareto_points(points):
+    """Select the latest sweep per curve and one point per concurrency."""
+    legends = (
+        points.groupby([*PARETO_TRACE_COLUMNS, "isl_osl"], sort=False, dropna=False)
+        .ngroup()
+        .rename("legend")
+    )
+    runs = points.groupby([legends, "run_id"], sort=False).agg(
+        started=("run_start", "min"), levels=("conc", "nunique")
+    )
+    legend_ids = runs.index.get_level_values("legend")
+    sweep_legends = legend_ids[runs["levels"].gt(1)]
+    latest_runs = (
+        runs.loc[legend_ids.isin(sweep_legends)]
+        .sort_values("started", ascending=False, kind="stable")
+        .reset_index()
+        .drop_duplicates("legend")
+        .set_index("legend")["run_id"]
+    )
+
+    # Some imports use a different run ID for each concurrency level.
+    # In those curves, keep the latest individual measurement at each level.
+    latest_for_point = legends.map(latest_runs)
+    selected = points[latest_for_point.isna() | points["run_id"].eq(latest_for_point)]
+    return (
+        selected.assign(legend=legends)
+        .sort_values("run_start", ascending=False, kind="stable")
+        .drop_duplicates(["legend", "conc"])
+        .sort_index()
+        .drop(columns=["legend", "run_id", "run_start"])
+    )
+
+
+def _prepare_pareto_points(df):
+    """Normalize and compute Pareto metrics in bulk."""
+
+    def column(name, default):
+        return df[name] if name in df else pd.Series(default, index=df.index)
+
+    tp = pd.to_numeric(column("TP", 1), errors="coerce").fillna(0).astype(int)
+    dp = pd.to_numeric(column("DP", 1), errors="coerce").fillna(1).astype(int)
+    total_gpus = tp.clip(lower=1) * dp.clip(lower=1)
+    tp_label = "TP=" + tp.clip(lower=1).astype(str)
+    dp_label = "DP=" + dp.astype(str)
+    parallelism = tp_label.mask(tp.gt(0) & dp.gt(1), tp_label + "," + dp_label)
+    parallelism = parallelism.mask(tp.eq(0) & dp.gt(1), dp_label)
+
+    total = pd.to_numeric(column("total_tok/sec", 0), errors="coerce")
+    output = pd.to_numeric(column("output_tok/sec", 0), errors="coerce")
+    tpot = pd.to_numeric(column("tpot_median", 0), errors="coerce")
+
+    prompt = pd.to_numeric(column("prompt toks", 0), errors="coerce")
+    output_length = pd.to_numeric(column("output toks", 0), errors="coerce")
+    isl = prompt.fillna(0).astype(int)
+    osl = output_length.fillna(0).astype(int)
+    profile = (isl.astype(str) + "/" + osl.astype(str)).where(
+        prompt.notna() & output_length.notna(), "Unknown"
+    )
+    version = (
+        _source_version_series(df).fillna("")
+        if "version" in df
+        else column("version", "")
+    )
+    run_start = pd.to_numeric(column("guidellm_start_time_ms", np.nan), errors="coerce")
+    run_id = (
+        column("uuid", "")
         .astype("string")
         .str.strip()
         .replace("", pd.NA)
-        .fillna(points["run_start"].astype("string"))
+        .fillna(run_start.astype("string"))
         .fillna("")
     )
 
-    legend_columns = ["model", "version", "hw", "parallelism_label", "isl_osl"]
-    selected = []
-    for _, trace in points.groupby(legend_columns, sort=False, dropna=False):
-        if trace["run_id"].nunique() == 1 and trace["conc"].is_unique:
-            selected.extend(trace.index)
-            continue
-
-        runs = trace.groupby("run_id", sort=False)
-        # Some imports assign a separate ID to each concurrency measurement.
-        # Keep those curves intact by selecting the latest point at each level.
-        if runs["conc"].nunique().gt(1).any():
-            run_starts = runs["run_start"].min()
-            latest_run = run_starts.sort_values(ascending=False, kind="stable").index[0]
-            trace = runs.get_group(latest_run)
-
-        latest_points = trace.sort_values("run_start", ascending=False, kind="stable")
-        selected.extend(latest_points.drop_duplicates("conc").index)
-
-    return (
-        points.loc[sorted(selected)]
-        .drop(columns=["run_id", "run_start"])
-        .to_dict("records")
-    )
+    points = pd.DataFrame(
+        {
+            "model": column("model", "Unknown")
+            .astype("string")
+            .str.strip()
+            .fillna("Unknown"),
+            "version": version,
+            "hw": column("accelerator", "")
+            .astype("string")
+            .str.strip()
+            .str.upper()
+            .fillna(""),
+            "parallelism_label": parallelism,
+            "conc": column("intended concurrency", 0),
+            "isl": isl,
+            "osl": osl,
+            "isl_osl": profile,
+            "tput_per_gpu": total / total_gpus,
+            "output_tput_per_gpu": output / total_gpus,
+            "input_tput_per_gpu": (total - output) / total_gpus,
+            "median_e2el": column("request_latency_median", 0),
+            "median_intvty": (1000.0 / tpot.where(tpot.gt(0))).fillna(0),
+            "run_id": run_id,
+            "run_start": run_start,
+        }
+    ).reset_index(drop=True)
+    return _latest_pareto_points(points)
 
 
 def load_pareto_data(csv_file_path, preloaded_df=None):
-    """Load benchmark results from CSV file or S3 for Pareto analysis.
-
-    If a preloaded DataFrame is provided, uses it directly (avoiding a
-    duplicate S3/disk read).  Otherwise, falls back to S3 or local file.
-
-    Args:
-        csv_file_path: Path to the CSV file to load (used as fallback).
-        preloaded_df: Optional pre-loaded DataFrame to reuse.
-
-    Returns:
-        List of result dictionaries for the latest Pareto curves.
-    """
+    """Load and prepare Pareto points, reusing the dashboard's source data."""
     try:
         if preloaded_df is not None:
-            df = preloaded_df.copy()
+            df = preloaded_df
         elif S3_BUCKET:
             try:
                 df = read_csv_from_s3(S3_BUCKET, S3_KEY, S3_REGION)
@@ -5673,641 +5733,334 @@ def load_pareto_data(csv_file_path, preloaded_df=None):
         else:
             df = pd.read_csv(csv_file_path)
 
-        if "version" in df:
-            df["version"] = _source_version_series(df).fillna("")
-
-        for col in ("accelerator", "model"):
-            if col in df and pd.api.types.is_string_dtype(df[col].dtype):
-                df[col] = df[col].str.strip()
-
-        results = []
-
-        for _, row in df.iterrows():
-            # Map accelerator to hardware label
-            hw = row.get("accelerator", "")
-            hw = hw.upper() if pd.notna(hw) else ""
-
-            # Calculate throughput per GPU using total GPU count (TP * DP)
-            raw_tp = row.get("TP", 1)
-            tp = int(raw_tp) if pd.notna(raw_tp) else 0
-
-            raw_dp = row.get("DP", 1)
-            dp = int(raw_dp) if pd.notna(raw_dp) else 1
-
-            total_gpus = max(tp, 1) * max(dp, 1)
-
-            total_throughput = row.get("total_tok/sec", 0)
-            tput_per_gpu = total_throughput / total_gpus if total_gpus > 0 else 0
-
-            output_throughput = row.get("output_tok/sec", 0)
-            output_tput_per_gpu = (
-                output_throughput / total_gpus if total_gpus > 0 else 0
-            )
-
-            input_throughput = total_throughput - output_throughput
-            input_tput_per_gpu = input_throughput / total_gpus if total_gpus > 0 else 0
-
-            # Calculate interactivity from tpot_median (tokens per output token)
-            # tpot is in milliseconds, interactivity is tok/s/user
-            tpot_median = row.get("tpot_median", None)
-            median_intvty = 0
-            if pd.notna(tpot_median) and tpot_median > 0:
-                # Convert ms to seconds and take reciprocal: 1000 / tpot_ms = tok/s/user
-                median_intvty = 1000.0 / tpot_median
-
-            version = str(row.get("version", ""))
-            str(row.get("model", ""))
-
-            # Get TTFT (Time to First Token) - convert ms to seconds
-            ttft_p95 = row.get("ttft_p95", 0)
-            ttft_p95_s = ttft_p95 / 1000.0 if pd.notna(ttft_p95) else 0
-
-            # Get ISL (Input Sequence Length) and OSL (Output Sequence Length)
-            prompt_toks = row.get("prompt toks", 0)
-            output_toks = row.get("output toks", 0)
-            isl_osl = (
-                f"{int(prompt_toks)}/{int(output_toks)}"
-                if pd.notna(prompt_toks) and pd.notna(output_toks)
-                else "Unknown"
-            )
-
-            # Build a label that reflects the parallelism config
-            if tp == 0 and dp > 1:
-                parallelism_label = f"DP={dp}"
-            elif dp > 1 and tp > 0:
-                parallelism_label = f"TP={tp},DP={dp}"
-            else:
-                parallelism_label = f"TP={max(tp, 1)}"
-
-            result = {
-                "hw": hw,
-                "tp": max(tp, 1),
-                "dp": dp,
-                "total_gpus": total_gpus,
-                "parallelism_label": parallelism_label,
-                "conc": row.get("intended concurrency", 0),
-                "model": row.get("model", "Unknown"),
-                "version": version,
-                "tput_per_gpu": tput_per_gpu,
-                "output_tput_per_gpu": output_tput_per_gpu,
-                "input_tput_per_gpu": input_tput_per_gpu,
-                "median_e2el": row.get("request_latency_median", 0),
-                "median_intvty": median_intvty,
-                "output_tok_per_sec": row.get("output_tok/sec", 0),
-                "ttft_p95_s": ttft_p95_s,
-                "isl": int(prompt_toks) if pd.notna(prompt_toks) else 0,
-                "osl": int(output_toks) if pd.notna(output_toks) else 0,
-                "isl_osl": isl_osl,
-                "run_id": row.get("uuid"),
-                "run_start": row.get("guidellm_start_time_ms"),
-            }
-
-            results.append(result)
-
-        return _latest_pareto_points(results)
+        return _prepare_pareto_points(df)
 
     except FileNotFoundError:
         st.error(f"CSV file not found: {csv_file_path}")
-        return []
     except Exception as e:
-        st.error(f"Error loading CSV data: {str(e)}")
-        return []
+        st.error(f"Error loading CSV data: {e}")
+    return pd.DataFrame()
+
+
+def _remember_pareto_filter(key):
+    """Save an explicit widget choice through reruns and section switches."""
+    st.session_state["_pareto_filter_preferences"][key] = st.session_state[key]
+    keep_expander_open("pareto_expanded")
+
+
+def _pareto_filter(label, options, default, key, **kwargs):
+    """Keep compatible choices and restore preferences when options return."""
+    preferences = st.session_state["_pareto_filter_preferences"]
+    preferred = preferences.get(key, default)
+    if isinstance(default, list):
+        widget = st.multiselect
+        retained = [value for value in preferred if value in options]
+        # An empty user selection stays empty.
+        selection = (retained or default) if preferred else []
+    else:
+        widget = st.selectbox
+        selection = preferred if preferred in options else default
+
+    if options:
+        preferences.setdefault(key, selection)
+    st.session_state[key] = selection
+    return widget(
+        label,
+        options,
+        key=key,
+        disabled=not options,
+        on_change=_remember_pareto_filter,
+        args=(key,),
+        **kwargs,
+    )
+
+
+def _sync_pareto_url():
+    """Update the shareable URL on fragment reruns, including empty selections."""
+    updates = {}
+    for url_key, widget_key in PARETO_FILTER_KEYS.items():
+        value = st.session_state[widget_key]
+        option = ",".join(value) if isinstance(value, list) else (value or "")
+        if st.query_params.get(url_key) != option:
+            updates[url_key] = option
+    if updates:
+        st.query_params.update(updates)
+
+
+def render_pareto_plots_section(preloaded_df=None, use_expander=True):
+    """Prepare the data once before entering the interactive Pareto fragment."""
+    points = load_pareto_data("consolidated_dashboard.csv", preloaded_df=preloaded_df)
+    _render_pareto_plots(points, use_expander)
 
 
 @st.fragment
-def render_pareto_plots_section(preloaded_df=None, use_expander=True):
-    """🔄 Pareto Tradeoff Analysis Section - Interactive plots showing performance vs latency tradeoffs."""
+def _render_pareto_plots(points, use_expander):
+    """Render the Pareto filters, tradeoff charts, and summary."""
     if use_expander:
-        if "pareto_expanded" not in st.session_state:
-            st.session_state.pareto_expanded = False
         ctx = st.expander(
-            "🔄 Pareto Tradeoff Analysis", expanded=st.session_state.pareto_expanded
+            "🔄 Pareto Tradeoff Analysis",
+            expanded=st.session_state.get("pareto_expanded", False),
         )
     else:
         ctx = contextlib.nullcontext()
+
     with ctx:
         if not use_expander:
             st.subheader("🔄 Pareto Tradeoff Analysis")
-        # Load data (reuses preloaded_df when available to avoid duplicate S3 fetch)
-        results = load_pareto_data(
-            "consolidated_dashboard.csv", preloaded_df=preloaded_df
-        )
-
-        if not results:
-            st.warning(
-                "⚠️ No results found in 'consolidated_dashboard.csv'. "
-                "Please ensure the CSV file exists and contains valid data."
-            )
+        if points.empty:
+            st.warning("No benchmark results are available for Pareto analysis.")
             return
 
-        # Model and Version filters
         st.markdown(
-            """
-            These Pareto curves help you understand the **performance vs. latency tradeoff** across different hardware
-            and tensor parallelism configurations. Use them to identify optimal concurrency levels, compare accelerator
-            efficiency, and find the best configuration for your workload requirements.
-            """
+            "Compare throughput and latency across accelerators and parallelism "
+            "configurations at different concurrency levels."
         )
-        filter_col1, filter_col2, filter_col3, filter_col4, filter_col5 = st.columns(5)
+        if "_pareto_filter_preferences" not in st.session_state:
+            # The app seeds these widget keys from shared URLs on first load.
+            st.session_state["_pareto_filter_preferences"] = {
+                key: st.session_state[key]
+                for key in PARETO_FILTER_KEYS.values()
+                if key in st.session_state
+            }
 
-        with filter_col1:
-            unique_models = sorted({r.get("model", "Unknown") for r in results})
-
-            default_model = "openai/gpt-oss-120b"
-            default_models = (
-                [default_model] if default_model in unique_models else unique_models[:1]
-            )
-
-            selected_models = st.multiselect(
+        model_col, version_col, profile_col, hw_col, metric_col = st.columns(5)
+        with model_col:
+            models = sorted(points["model"].unique())
+            preferred_model = "openai/gpt-oss-120b"
+            selected_models = _pareto_filter(
                 "Select Model(s)",
-                options=unique_models,
-                default=default_models,
-                key="pareto_model_select",
-                on_change=keep_expander_open,
-                args=("pareto_expanded",),
+                models,
+                [preferred_model] if preferred_model in models else models[:1],
+                "pareto_model_select",
             )
+        points = points[points["model"].isin(selected_models)]
+
+        with version_col:
+            versions = sorted(points["version"].unique())
+            selected_versions = _pareto_filter(
+                "Select Version(s)",
+                versions,
+                [OVERVIEW_CURRENT] if OVERVIEW_CURRENT in versions else versions[:1],
+                "pareto_version_select",
+            )
+        points = points[points["version"].isin(selected_versions)]
+        if selected_versions:
+            _render_methodology_note(selected_versions)
+
+        with profile_col:
+            profiles = sorted(points["isl_osl"].unique())
+            selected_profile = _pareto_filter(
+                "Select ISL/OSL",
+                profiles,
+                "1000/1000" if "1000/1000" in profiles else next(iter(profiles), None),
+                "pareto_isl_osl_select",
+                format_func=_profile_option_label,
+                help="ISL = Input Sequence Length (prompt tokens), OSL = Output Sequence Length (output tokens)",
+            )
+            _render_profile_guide_popover()
+        points = points[points["isl_osl"].eq(selected_profile)]
+
+        with hw_col:
+            all_accelerators = "All Accelerators"
+            accelerators = sorted(points["hw"].unique())
+            selected_hw = _pareto_filter(
+                "Select Accelerator",
+                [all_accelerators, *accelerators],
+                all_accelerators,
+                "pareto_hw_select",
+            )
+        if selected_hw != all_accelerators:
+            points = points[points["hw"].eq(selected_hw)]
+
+        throughput_options = {
+            "Total Tokens/sec/GPU": ("tput_per_gpu", "Total"),
+            "Output Tokens/sec/GPU": ("output_tput_per_gpu", "Output"),
+            "Input Tokens/sec/GPU": ("input_tput_per_gpu", "Input"),
+        }
+        with metric_col:
+            selected_metric = _pareto_filter(
+                "Throughput Metric",
+                list(throughput_options),
+                "Total Tokens/sec/GPU",
+                "pareto_throughput_metric",
+                help="Total = prompt + output tokens, Output = output tokens only, Input = prompt tokens only",
+            )
+        y_column, throughput = throughput_options[selected_metric]
+        _sync_pareto_url()
 
         if not selected_models:
             st.warning("Please select at least one model")
             return
-        results = [r for r in results if r.get("model", "Unknown") in selected_models]
-        if not results:
-            st.warning("No results found for selected models")
-            return
-
-        with filter_col2:
-            # Get unique versions from filtered results
-            unique_versions = sorted({r.get("version", "Unknown") for r in results})
-
-            # Set default versions - prefer these if available
-            preferred_versions = [OVERVIEW_CURRENT]
-            default_versions = [v for v in preferred_versions if v in unique_versions]
-            if not default_versions and unique_versions:
-                default_versions = [unique_versions[0]]
-
-            selected_versions = st.multiselect(
-                "Select Version(s)",
-                options=unique_versions,
-                default=default_versions,
-                key="pareto_version_select",
-                on_change=keep_expander_open,
-                args=("pareto_expanded",),
-            )
-
-        # Filter by selected versions
         if not selected_versions:
             st.warning("Please select at least one version")
             return
-        results = [
-            r for r in results if r.get("version", "Unknown") in selected_versions
-        ]
-        if not results:
-            st.warning("No results found for selected versions")
-            return
-        _render_methodology_note(r.get("version") for r in results)
-
-        with filter_col3:
-            # Get unique ISL/OSL combinations from filtered results
-            unique_isl_osl = sorted({r.get("isl_osl", "Unknown") for r in results})
-
-            # Set default ISL/OSL
-            default_isl_osl = "1000/1000"
-            if default_isl_osl not in unique_isl_osl and unique_isl_osl:
-                default_isl_osl = unique_isl_osl[0]
-
-            default_idx = (
-                unique_isl_osl.index(default_isl_osl)
-                if default_isl_osl in unique_isl_osl
-                else 0
-            )
-
-            selected_isl_osl = st.selectbox(
-                "Select ISL/OSL",
-                options=unique_isl_osl,
-                index=default_idx,
-                format_func=_profile_option_label,
-                key="pareto_isl_osl_select",
-                help="ISL = Input Sequence Length (prompt tokens), OSL = Output Sequence Length (output tokens)",
-                on_change=keep_expander_open,
-                args=("pareto_expanded",),
-            )
-            _render_profile_guide_popover()
-
-        # Filter by selected ISL/OSL
-        results = [
-            r for r in results if r.get("isl_osl", "Unknown") == selected_isl_osl
-        ]
-        if not results:
-            st.warning(f"No results found for ISL/OSL: '{selected_isl_osl}'")
+        if points.empty:
+            st.warning("No results found for the selected filters")
             return
 
-        with filter_col4:
-            # Get unique accelerators from filtered results
-            unique_hw = sorted({r.get("hw", "unknown").upper() for r in results})
-            selected_hw = st.selectbox(
-                "Select Accelerator",
-                options=["All Accelerators"] + unique_hw,
-                key="pareto_hw_select",
-                on_change=keep_expander_open,
-                args=("pareto_expanded",),
+        _render_pareto_charts(points, selected_profile, y_column, throughput)
+        _render_pareto_summary(points, y_column)
+
+
+def _render_pareto_charts(points, profile, y_column, throughput):
+    """Group the selected results once for both charts."""
+    color_palette = [
+        "#E6194B",
+        "#3CB44B",
+        "#4363D8",
+        "#F58231",
+        "#911EB4",
+        "#42D4F4",
+        "#F032E6",
+        "#FFE119",
+        "#469990",
+        "#9A6324",
+        "#800000",
+        "#000075",
+        "#BFEF45",
+        "#FF1493",
+        "#7B68EE",
+        "#2E8B57",
+        "#DAA520",
+        "#00FF7F",
+        "#4B0082",
+        "#20B2AA",
+    ]
+    models = sorted(points["model"].unique())
+    multi_model = len(models) > 1
+    models_label = ", ".join(_short_model_name(model) for model in models)
+
+    e2e_traces, interactivity_traces = [], []
+    groups = points.sort_values("conc", kind="stable").groupby(PARETO_TRACE_COLUMNS)
+    for index, ((model, version, hw, configuration), group) in enumerate(groups):
+        model_short = _short_model_name(model)
+        name = f"{version} | {hw} ({configuration})"
+        if multi_model:
+            name = f"{model_short} | {name}"
+        color = color_palette[index % len(color_palette)]
+        common = {
+            "name": name,
+            "y": group[y_column].tolist(),
+            "text": group["conc"]
+            .astype(str)
+            .str.replace(r"\.0$", "", regex=True)
+            .tolist(),
+            "mode": "markers+lines+text",
+            "marker": {
+                "size": 10,
+                "color": color,
+                "line": {"width": 1, "color": "white"},
+            },
+            "line": {"color": color, "width": 2},
+            "textposition": "top center",
+            "textfont": {"size": 9},
+        }
+        description = (
+            f"Model: {model_short}<br>Version: {version}<br>Accelerator: {hw}<br>"
+            f"Config: {configuration}<br>Concurrent Requests: %{{text}} Users<br>"
+        )
+        throughput_hover = (
+            f"<br>{throughput} Throughput: %{{y:.2f}} tok/s/gpu<extra></extra>"
+        )
+        e2e_traces.append(
+            go.Scatter(
+                x=group["median_e2el"].tolist(),
+                hovertemplate=description + "Latency: %{x:.2f}s" + throughput_hover,
+                **common,
             )
-
-        with filter_col5:
-            # Throughput metric selector
-            throughput_options = {
-                "Total Tokens/sec/GPU": "tput_per_gpu",
-                "Output Tokens/sec/GPU": "output_tput_per_gpu",
-                "Input Tokens/sec/GPU": "input_tput_per_gpu",
-            }
-            selected_throughput_label = st.selectbox(
-                "Throughput Metric",
-                options=list(throughput_options.keys()),
-                key="pareto_throughput_metric",
-                on_change=keep_expander_open,
-                args=("pareto_expanded",),
-                help="Total = prompt + output tokens, Output = output tokens only, Input = prompt tokens only",
+        )
+        interactivity_traces.append(
+            go.Scatter(
+                x=group["median_intvty"].tolist(),
+                hovertemplate=description
+                + "Interactivity: %{x:.2f} tok/s/user"
+                + throughput_hover,
+                **common,
             )
-            selected_throughput_key = throughput_options[selected_throughput_label]
-
-        # Filter by selected hardware
-        if selected_hw != "All Accelerators":
-            results = [r for r in results if r.get("hw", "").upper() == selected_hw]
-            if not results:
-                st.warning(f"No results found for accelerator: '{selected_hw}'")
-                return
-
-        # Get unique accelerators, parallelism configs, and versions
-        unique_hw = sorted({r.get("hw", "unknown") for r in results})
-        unique_par_labels = sorted(
-            {r.get("parallelism_label", "TP=1") for r in results}
-        )
-        unique_versions_in_results = sorted(
-            {r.get("version", "Unknown") for r in results}
-        )
-
-        # Create a comprehensive color palette
-        color_palette = [
-            "#E6194B",
-            "#3CB44B",
-            "#4363D8",
-            "#F58231",
-            "#911EB4",
-            "#42D4F4",
-            "#F032E6",
-            "#FFE119",
-            "#469990",
-            "#9A6324",
-            "#800000",
-            "#000075",
-            "#BFEF45",
-            "#FF1493",
-            "#7B68EE",
-            "#2E8B57",
-            "#DAA520",
-            "#00FF7F",
-            "#4B0082",
-            "#20B2AA",
-        ]
-
-        unique_models_in_results = sorted({r.get("model", "Unknown") for r in results})
-
-        # Create unique color mapping for each model+version+accelerator+parallelism combination
-        trace_color_map = {}
-        color_idx = 0
-        for model in unique_models_in_results:
-            for version in sorted(unique_versions_in_results):
-                for hw in sorted(unique_hw):
-                    for par_label in sorted(unique_par_labels):
-                        trace_key = f"{model}_{version}_{hw.lower()}_{par_label}"
-                        trace_color_map[trace_key] = color_palette[
-                            color_idx % len(color_palette)
-                        ]
-                        color_idx += 1
-
-        # Create tabs for different plot types with larger buttons
-        st.markdown(
-            """
-            <style>
-            div[data-testid="stTabs"] button[data-baseweb="tab"] {
-                font-size: 1.2rem;
-                padding: 12px 24px;
-                font-weight: 600;
-            }
-            </style>
-            """,
-            unsafe_allow_html=True,
-        )
-        tab1, tab2 = st.tabs(
-            ["📊 Throughput vs. End-to-End Latency", "📈 Throughput vs. Interactivity"]
         )
 
-        with tab1:
-            st.markdown("### Token Throughput per GPU vs. End-to-end Latency")
-            st.markdown(
-                """
-            💡 **Tip:** Click on the full screen view (⛶) of any graph to get a detailed view.
-            """
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stTabs"] button[data-baseweb="tab"] {
+            font-size: 1.2rem;
+            padding: 12px 24px;
+            font-weight: 600;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    throughput_title = f"{throughput} Token Throughput per GPU"
+    tabs = st.tabs(
+        ["📊 Throughput vs. End-to-End Latency", "📈 Throughput vs. Interactivity"]
+    )
+    for tab, traces, (comparison, axis) in zip(
+        tabs,
+        (e2e_traces, interactivity_traces),
+        (
+            ("End-to-End Latency", "End-to-end Latency (s)"),
+            ("Interactivity", "Interactivity (tok/s/user)"),
+        ),
+    ):
+        with tab:
+            fig = go.Figure(data=traces)
+            fig.update_layout(
+                title={
+                    "text": f"{throughput_title} vs. {comparison}",
+                    "xref": "paper",
+                    "x": 0,
+                    "xanchor": "left",
+                    "y": 0.97,
+                    "yanchor": "top",
+                },
+                xaxis_title=axis,
+                yaxis_title=f"{throughput_title} (tok/s/gpu)",
+                template="plotly_white_light",
+                hovermode="closest",
+                showlegend=True,
+                legend={
+                    "title": "Model | Version | Accelerator (Config)"
+                    if multi_model
+                    else "Version | Accelerator (Config)",
+                    "font": {"size": 12},
+                },
+                margin={"t": 110},
+                height=600,
             )
-
-            # Use all filtered results (no precision filter)
-            filtered_results = results
-
-            if not filtered_results:
-                st.warning("No results found")
-            else:
-                # Create the plot
-                import plotly.graph_objects as go
-
-                fig = go.Figure()
-
-                for model in unique_models_in_results:
-                    model_short = _short_model_name(model)
-                    for version in sorted(unique_versions_in_results):
-                        for hw in sorted(unique_hw):
-                            for par_label in sorted(unique_par_labels):
-                                trace_results = [
-                                    r
-                                    for r in filtered_results
-                                    if r.get("model", "Unknown") == model
-                                    and r.get("version", "Unknown") == version
-                                    and r.get("hw", "unknown").lower() == hw.lower()
-                                    and r.get("parallelism_label", "TP=1") == par_label
-                                ]
-
-                                if trace_results:
-                                    trace_sorted = sorted(
-                                        trace_results,
-                                        key=lambda x: x.get("conc", 0),
-                                    )
-
-                                    xs = [r.get("median_e2el", 0) for r in trace_sorted]
-                                    ys = [
-                                        r.get(selected_throughput_key, 0)
-                                        for r in trace_sorted
-                                    ]
-                                    concs = [r.get("conc", "N/A") for r in trace_sorted]
-
-                                    trace_key = (
-                                        f"{model}_{version}_{hw.lower()}_{par_label}"
-                                    )
-                                    color = trace_color_map.get(trace_key, "#999999")
-
-                                    metric_hover_labels = {
-                                        "tput_per_gpu": "Total Throughput",
-                                        "output_tput_per_gpu": "Output Throughput",
-                                        "input_tput_per_gpu": "Input Throughput",
-                                    }
-                                    metric_hover_label = metric_hover_labels.get(
-                                        selected_throughput_key, "Throughput"
-                                    )
-
-                                    hover_text = [
-                                        f"Model: {model_short}<br>"
-                                        f"Version: {version}<br>"
-                                        f"Accelerator: {hw.upper()}<br>"
-                                        f"Config: {par_label}<br>"
-                                        f"Concurrent Requests: {conc} Users<br>"
-                                        f"Latency: {x:.2f}s<br>"
-                                        f"{metric_hover_label}: {y:.2f} tok/s/gpu"
-                                        for conc, x, y in zip(concs, xs, ys)
-                                    ]
-
-                                    multi_model = len(unique_models_in_results) > 1
-                                    trace_name = (
-                                        f"{model_short} | {version} | {hw.upper()} ({par_label})"
-                                        if multi_model
-                                        else f"{version} | {hw.upper()} ({par_label})"
-                                    )
-
-                                    fig.add_trace(
-                                        go.Scatter(
-                                            x=xs,
-                                            y=ys,
-                                            mode="markers+lines+text",
-                                            name=trace_name,
-                                            marker={
-                                                "size": 10,
-                                                "color": color,
-                                                "line": {"width": 1, "color": "white"},
-                                            },
-                                            line={"color": color, "width": 2},
-                                            text=[str(c) for c in concs],
-                                            textposition="top center",
-                                            textfont={"size": 9},
-                                            hovertext=hover_text,
-                                            hoverinfo="text",
-                                        )
-                                    )
-
-                metric_titles = {
-                    "tput_per_gpu": (
-                        "Throughput = Total Tokens/s (prompt + output)",
-                        "Total Token Throughput per GPU (tok/s/gpu)",
-                    ),
-                    "output_tput_per_gpu": (
-                        "Throughput = Output Tokens/s only",
-                        "Output Token Throughput per GPU (tok/s/gpu)",
-                    ),
-                    "input_tput_per_gpu": (
-                        "Throughput = Input Tokens/s (prompt only)",
-                        "Input Token Throughput per GPU (tok/s/gpu)",
-                    ),
-                }
-                tput_note, y_axis_label = metric_titles[selected_throughput_key]
-                models_label = ", ".join(
-                    _short_model_name(m) for m in unique_models_in_results
-                )
-                plot_title = (
-                    f"{models_label} | ISL/OSL: {selected_isl_osl}"
-                    f"<br><sup>{tput_note}</sup>"
-                )
-
-                fig.update_layout(
-                    title=plot_title,
-                    xaxis_title="End-to-end Latency (s)",
-                    yaxis_title=y_axis_label,
-                    template="plotly_white_light",
-                    hovermode="closest",
-                    showlegend=True,
-                    legend={
-                        "title": "Model | Version | Accelerator (Config)"
-                        if len(unique_models_in_results) > 1
-                        else "Version | Accelerator (Config)",
-                        "font": {"size": 12},
-                    },
-                    height=600,
-                )
-                fig.add_annotation(
-                    text="Numbers on points = number of concurrent requests",
-                    xref="paper",
-                    yref="paper",
-                    x=0.0,
-                    y=1.05,
-                    showarrow=False,
-                    font={"size": 11, "color": "gray"},
-                    xanchor="left",
-                )
-
-                st.plotly_chart(fig, use_container_width=True, theme=None)
-
-        with tab2:
-            st.markdown("### Token Throughput per GPU vs. Interactivity")
-            st.markdown(
-                """
-            💡 **Tip:** Click on the full screen view (⛶) of any graph to get a detailed view.
-            """
+            fig.add_annotation(
+                text=f"{models_label}\u2003\u2003|\u2003\u2003ISL/OSL: {profile}",
+                xref="paper",
+                yref="paper",
+                x=0,
+                y=1,
+                xanchor="left",
+                yanchor="bottom",
+                yshift=30,
+                showarrow=False,
+                font={"size": 16, "weight": 700},
             )
+            fig.add_annotation(
+                text="Numbers on points = number of concurrent requests.",
+                xref="paper",
+                yref="paper",
+                x=0,
+                y=1,
+                xanchor="left",
+                yanchor="bottom",
+                yshift=8,
+                showarrow=False,
+                font={"size": 12},
+            )
+            st.plotly_chart(fig, theme=None)
 
-            # Use all filtered results (no precision filter)
-            filtered_results = results
 
-            if not filtered_results:
-                st.warning("No results found")
-            else:
-                # Create the plot
-                import plotly.graph_objects as go
-
-                fig = go.Figure()
-
-                for model in unique_models_in_results:
-                    model_short = _short_model_name(model)
-                    for version in sorted(unique_versions_in_results):
-                        for hw in sorted(unique_hw):
-                            for par_label in sorted(unique_par_labels):
-                                trace_results = [
-                                    r
-                                    for r in filtered_results
-                                    if r.get("model", "Unknown") == model
-                                    and r.get("version", "Unknown") == version
-                                    and r.get("hw", "unknown").lower() == hw.lower()
-                                    and r.get("parallelism_label", "TP=1") == par_label
-                                ]
-
-                                if trace_results:
-                                    trace_sorted = sorted(
-                                        trace_results,
-                                        key=lambda x: x.get("conc", 0),
-                                    )
-
-                                    xs = [
-                                        r.get("median_intvty", 0) for r in trace_sorted
-                                    ]
-                                    ys = [
-                                        r.get(selected_throughput_key, 0)
-                                        for r in trace_sorted
-                                    ]
-                                    concs = [r.get("conc", "N/A") for r in trace_sorted]
-
-                                    trace_key = (
-                                        f"{model}_{version}_{hw.lower()}_{par_label}"
-                                    )
-                                    color = trace_color_map.get(trace_key, "#999999")
-
-                                    metric_hover_labels = {
-                                        "tput_per_gpu": "Total Throughput",
-                                        "output_tput_per_gpu": "Output Throughput",
-                                        "input_tput_per_gpu": "Input Throughput",
-                                    }
-                                    metric_hover_label = metric_hover_labels.get(
-                                        selected_throughput_key, "Throughput"
-                                    )
-
-                                    hover_text = [
-                                        f"Model: {model_short}<br>"
-                                        f"Version: {version}<br>"
-                                        f"Accelerator: {hw.upper()}<br>"
-                                        f"Config: {par_label}<br>"
-                                        f"Concurrent Requests: {conc} Users<br>"
-                                        f"Interactivity: {x:.2f} tok/s/user<br>"
-                                        f"{metric_hover_label}: {y:.2f} tok/s/gpu"
-                                        for conc, x, y in zip(concs, xs, ys)
-                                    ]
-
-                                    multi_model = len(unique_models_in_results) > 1
-                                    trace_name = (
-                                        f"{model_short} | {version} | {hw.upper()} ({par_label})"
-                                        if multi_model
-                                        else f"{version} | {hw.upper()} ({par_label})"
-                                    )
-
-                                    fig.add_trace(
-                                        go.Scatter(
-                                            x=xs,
-                                            y=ys,
-                                            mode="markers+lines+text",
-                                            name=trace_name,
-                                            marker={
-                                                "size": 10,
-                                                "color": color,
-                                                "line": {"width": 1, "color": "white"},
-                                            },
-                                            line={"color": color, "width": 2},
-                                            text=[str(c) for c in concs],
-                                            textposition="top center",
-                                            textfont={"size": 9},
-                                            hovertext=hover_text,
-                                            hoverinfo="text",
-                                        )
-                                    )
-
-                metric_titles = {
-                    "tput_per_gpu": (
-                        "Throughput = Total Tokens/s (prompt + output)",
-                        "Total Token Throughput per GPU (tok/s/gpu)",
-                    ),
-                    "output_tput_per_gpu": (
-                        "Throughput = Output Tokens/s only",
-                        "Output Token Throughput per GPU (tok/s/gpu)",
-                    ),
-                    "input_tput_per_gpu": (
-                        "Throughput = Input Tokens/s (prompt only)",
-                        "Input Token Throughput per GPU (tok/s/gpu)",
-                    ),
-                }
-                tput_note, y_axis_label = metric_titles[selected_throughput_key]
-                models_label = ", ".join(
-                    _short_model_name(m) for m in unique_models_in_results
-                )
-                plot_title = (
-                    f"{models_label} | ISL/OSL: {selected_isl_osl}"
-                    f"<br><sup>{tput_note}</sup>"
-                )
-
-                fig.update_layout(
-                    title=plot_title,
-                    xaxis_title="Interactivity (tok/s/user)",
-                    yaxis_title=y_axis_label,
-                    template="plotly_white_light",
-                    hovermode="closest",
-                    showlegend=True,
-                    legend={
-                        "title": "Model | Version | Accelerator (Config)"
-                        if len(unique_models_in_results) > 1
-                        else "Version | Accelerator (Config)",
-                        "font": {"size": 12},
-                    },
-                    height=600,
-                )
-                fig.add_annotation(
-                    text="Numbers on points = number of concurrent requests",
-                    xref="paper",
-                    yref="paper",
-                    x=0.0,
-                    y=1.05,
-                    showarrow=False,
-                    font={"size": 11, "color": "gray"},
-                    xanchor="left",
-                )
-
-                st.plotly_chart(fig, use_container_width=True, theme=None)
-
-        # Summary statistics
-        with st.expander("📋 Summary Statistics"):
-            df_results = pd.DataFrame(results)
-
-            if not df_results.empty:
-                # Display key columns
-                display_cols = [
+def _render_pareto_summary(points, y_column):
+    """Show the same selected curves as a sortable table."""
+    with st.expander("📋 Summary Statistics"):
+        summary = (
+            points[
+                [
                     "hw",
                     "model",
                     "version",
@@ -6321,111 +6074,73 @@ def render_pareto_plots_section(preloaded_df=None, use_expander=True):
                     "median_e2el",
                     "median_intvty",
                 ]
-                available_cols = [
-                    col for col in display_cols if col in df_results.columns
-                ]
-
-                # Format numeric columns for better readability
-                df_display = df_results[available_cols].copy()
-                if "tput_per_gpu" in df_display.columns:
-                    df_display["tput_per_gpu"] = df_display["tput_per_gpu"].round(2)
-                if "output_tput_per_gpu" in df_display.columns:
-                    df_display["output_tput_per_gpu"] = df_display[
-                        "output_tput_per_gpu"
-                    ].round(2)
-                if "input_tput_per_gpu" in df_display.columns:
-                    df_display["input_tput_per_gpu"] = df_display[
-                        "input_tput_per_gpu"
-                    ].round(2)
-                if "median_e2el" in df_display.columns:
-                    df_display["median_e2el"] = df_display["median_e2el"].round(3)
-                if "median_intvty" in df_display.columns:
-                    df_display["median_intvty"] = df_display["median_intvty"].round(2)
-
-                # Rename columns for better readability
-                df_display = df_display.rename(
-                    columns={
-                        "hw": "Accelerator",
-                        "isl": "ISL",
-                        "osl": "OSL",
-                        "parallelism_label": "Config",
-                        "conc": "Concurrency",
-                    }
-                )
-
-                sort_col = selected_throughput_key
-
-                st.dataframe(
-                    df_display.sort_values(by=sort_col, ascending=False).reset_index(
-                        drop=True
-                    ),
-                    use_container_width=True,
-                    column_config={
-                        "Accelerator": st.column_config.TextColumn(
-                            "Accelerator", help="Hardware/Accelerator type"
-                        ),
-                        "model": st.column_config.TextColumn(
-                            "model", help="Model name"
-                        ),
-                        "version": st.column_config.TextColumn(
-                            "version", help="Software version"
-                        ),
-                        "ISL": st.column_config.NumberColumn(
-                            "ISL", help="Input Sequence Length (prompt tokens)"
-                        ),
-                        "OSL": st.column_config.NumberColumn(
-                            "OSL", help="Output Sequence Length (output tokens)"
-                        ),
-                        "Config": st.column_config.TextColumn(
-                            "Config",
-                            help="Parallelism configuration (TP/DP)",
-                        ),
-                        "Concurrency": st.column_config.NumberColumn(
-                            "Concurrency", help="Number of concurrent requests"
-                        ),
-                        "tput_per_gpu": st.column_config.NumberColumn(
-                            "tput_per_gpu",
-                            help="Total Throughput per GPU: Total tokens/second (prompt + output) divided by TP size. Higher is better.",
-                        ),
-                        "output_tput_per_gpu": st.column_config.NumberColumn(
-                            "output_tput_per_gpu",
-                            help="Output Throughput per GPU: Output tokens/second divided by TP size. Higher is better.",
-                        ),
-                        "input_tput_per_gpu": st.column_config.NumberColumn(
-                            "input_tput_per_gpu",
-                            help="Input Throughput per GPU: Input (prompt) tokens/second divided by TP size. Derived as total - output. Higher is better.",
-                        ),
-                        "median_e2el": st.column_config.NumberColumn(
-                            "median_e2el",
-                            help="Median End-to-End Latency: Time from request start to completion. From CSV column 'request_latency_median'. Lower is better.",
-                        ),
-                        "median_intvty": st.column_config.NumberColumn(
-                            "median_intvty",
-                            help="Median Interactivity: Output tokens per second per user. Calculated as (1000 ÷ tpot_median). Higher means faster token generation.",
-                        ),
-                    },
-                )
-
-        # Sync Pareto filters to URL (runs inside @st.fragment).
-        # Fragment reruns do not reach the main() URL sync, so the browser
-        # URL would otherwise stay frozen at the last full-page values.
-        _pareto_url_params = {}
-        _pareto_keys = {
-            "par_model": "pareto_model_select",
-            "par_versions": "pareto_version_select",
-            "par_profile": "pareto_isl_osl_select",
-            "par_hw": "pareto_hw_select",
-            "par_tput": "pareto_throughput_metric",
-        }
-        for url_key, ss_key in _pareto_keys.items():
-            val = st.session_state.get(ss_key)
-            if val is not None:
-                if isinstance(val, list):
-                    _pareto_url_params[url_key] = ",".join(map(str, val))
-                else:
-                    _pareto_url_params[url_key] = str(val)
-        with contextlib.suppress(Exception):
-            st.query_params.update(_pareto_url_params)
+            ]
+            .round(
+                {
+                    "tput_per_gpu": 2,
+                    "output_tput_per_gpu": 2,
+                    "input_tput_per_gpu": 2,
+                    "median_e2el": 3,
+                    "median_intvty": 2,
+                }
+            )
+            .sort_values(y_column, ascending=False)
+            .rename(
+                columns={
+                    "hw": "Accelerator",
+                    "isl": "ISL",
+                    "osl": "OSL",
+                    "parallelism_label": "Config",
+                    "conc": "Concurrency",
+                }
+            )
+            .reset_index(drop=True)
+        )
+        st.dataframe(
+            summary,
+            width="stretch",
+            column_config={
+                "Accelerator": st.column_config.TextColumn(
+                    "Accelerator", help="Hardware/Accelerator type"
+                ),
+                "model": st.column_config.TextColumn("model", help="Model name"),
+                "version": st.column_config.TextColumn(
+                    "version", help="Software version"
+                ),
+                "ISL": st.column_config.NumberColumn(
+                    "ISL", help="Input Sequence Length (prompt tokens)"
+                ),
+                "OSL": st.column_config.NumberColumn(
+                    "OSL", help="Output Sequence Length (output tokens)"
+                ),
+                "Config": st.column_config.TextColumn(
+                    "Config", help="Parallelism configuration (TP/DP)"
+                ),
+                "Concurrency": st.column_config.NumberColumn(
+                    "Concurrency", help="Number of concurrent requests"
+                ),
+                "tput_per_gpu": st.column_config.NumberColumn(
+                    "tput_per_gpu",
+                    help="Total tokens per second (prompt and output) divided by GPU count.",
+                ),
+                "output_tput_per_gpu": st.column_config.NumberColumn(
+                    "output_tput_per_gpu",
+                    help="Output tokens per second divided by GPU count.",
+                ),
+                "input_tput_per_gpu": st.column_config.NumberColumn(
+                    "input_tput_per_gpu",
+                    help="Prompt tokens per second divided by GPU count.",
+                ),
+                "median_e2el": st.column_config.NumberColumn(
+                    "median_e2el",
+                    help="Median time from request start to completion, in seconds.",
+                ),
+                "median_intvty": st.column_config.NumberColumn(
+                    "median_intvty",
+                    help="Median output tokens per second per user, calculated as 1000 divided by median time per output token in milliseconds.",
+                ),
+            },
+        )
 
 
 @st.fragment
@@ -12951,13 +12666,7 @@ def main():
                 "pp_conc": "perf_plots_max_concurrency",
                 "pp_turn_conc": "perf_plots_turn_concurrency",
             },
-            "pareto": {
-                "par_model": "pareto_model_select",
-                "par_versions": "pareto_version_select",
-                "par_profile": "pareto_isl_osl_select",
-                "par_hw": "pareto_hw_select",
-                "par_tput": "pareto_throughput_metric",
-            },
+            "pareto": PARETO_FILTER_KEYS,
             "model_comparison": {
                 "mc_conc": "model_comparison_concurrency",
             },
