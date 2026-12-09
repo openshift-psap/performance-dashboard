@@ -5378,7 +5378,7 @@ def _render_pareto_charts(points, profile, y_column, throughput):
                 height=600,
             )
             fig.add_annotation(
-                text=f"{models_label}\u2003|\u2003ISL/OSL: {profile}",
+                text=f"{models_label}\u2003\u2003|\u2003\u2003ISL/OSL: {profile}",
                 xref="paper",
                 yref="paper",
                 x=0,

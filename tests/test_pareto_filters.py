@@ -84,7 +84,7 @@ def test_pareto_preserves_selections_and_plots_the_latest_run(
         assert [
             annotation["text"] for annotation in chart["layout"]["annotations"]
         ] == [
-            "gpt-oss-120b\u2003|\u2003ISL/OSL: 512/2048",
+            "gpt-oss-120b\u2003\u2003|\u2003\u2003ISL/OSL: 512/2048",
             "Numbers on points = number of concurrent requests.",
         ]
         assert chart["layout"]["annotations"][0]["font"] == {"size": 16, "weight": 700}
