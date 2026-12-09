@@ -2720,6 +2720,12 @@ def render_overview_section(df):
             key="overview_release_pair",
             label_visibility="collapsed",
         )
+    # Overview can rerun without the page's URL synchronization.
+    if (
+        st.query_params.get("section") != "overview"
+        or st.query_params.get("ov_pair") != selected_label
+    ):
+        st.query_params.update({"section": "overview", "ov_pair": selected_label})
     selected_pair = available_pairs[pair_labels.index(selected_label)]
     ov_current = selected_pair["current"]
     ov_previous = selected_pair["previous"]
