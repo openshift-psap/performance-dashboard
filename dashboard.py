@@ -5343,20 +5343,23 @@ def _render_pareto_charts(points, profile, y_column, throughput):
         """,
         unsafe_allow_html=True,
     )
-    chart_title = f"{throughput} Token Throughput per GPU"
+    throughput_title = f"{throughput} Token Throughput per GPU"
     tabs = st.tabs(
         ["📊 Throughput vs. End-to-End Latency", "📈 Throughput vs. Interactivity"]
     )
-    for tab, traces, axis in zip(
+    for tab, traces, (comparison, axis) in zip(
         tabs,
         (e2e_traces, interactivity_traces),
-        ("End-to-end Latency (s)", "Interactivity (tok/s/user)"),
+        (
+            ("End-to-End Latency", "End-to-end Latency (s)"),
+            ("Interactivity", "Interactivity (tok/s/user)"),
+        ),
     ):
         with tab:
             fig = go.Figure(data=traces)
             fig.update_layout(
                 title={
-                    "text": chart_title,
+                    "text": f"{throughput_title} vs. {comparison}",
                     "xref": "paper",
                     "x": 0,
                     "xanchor": "left",
@@ -5364,7 +5367,7 @@ def _render_pareto_charts(points, profile, y_column, throughput):
                     "yanchor": "top",
                 },
                 xaxis_title=axis,
-                yaxis_title=f"{chart_title} (tok/s/gpu)",
+                yaxis_title=f"{throughput_title} (tok/s/gpu)",
                 template="plotly_white_light",
                 hovermode="closest",
                 showlegend=True,

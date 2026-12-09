@@ -75,12 +75,14 @@ def test_pareto_preserves_selections_and_plots_the_latest_run(
     assert_preferred_filters()
     charts = [json.loads(chart.proto.spec) for chart in app.get("plotly_chart")]
     assert len(charts) == 2
-    for chart in charts:
+    for chart, comparison in zip(charts, ("End-to-End Latency", "Interactivity")):
         assert len(chart["data"]) == 1
         assert chart["data"][0]["name"] == f"{VARIANT} | MI355X (TP=1)"
         assert chart["data"][0]["y"] == [60, 120]
         assert chart["data"][0]["text"] == ["1", "2"]
-        assert chart["layout"]["title"]["text"] == "Output Token Throughput per GPU"
+        assert chart["layout"]["title"]["text"] == (
+            f"Output Token Throughput per GPU vs. {comparison}"
+        )
         assert [
             annotation["text"] for annotation in chart["layout"]["annotations"]
         ] == [
