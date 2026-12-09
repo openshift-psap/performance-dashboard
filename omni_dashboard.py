@@ -48,6 +48,7 @@ S3_REGION = os.environ.get("S3_REGION", "us-east-1")
 MLFLOW_TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "")
 MLFLOW_BASE_URL = os.environ.get("MLFLOW_BASE_URL", MLFLOW_TRACKING_URI)
 MLFLOW_WORKSPACE = os.environ.get("MLFLOW_WORKSPACE", "")
+OMNI_MLFLOW_WORKSPACE = os.environ.get("OMNI_MLFLOW_WORKSPACE", MLFLOW_WORKSPACE)
 OMNI_MLFLOW_EXPERIMENT_ID = os.environ.get("OMNI_MLFLOW_EXPERIMENT_ID", "")
 MLFLOW_LOG_ARTIFACT_PREFIX = os.environ.get("MLFLOW_LOG_ARTIFACT_PREFIX", "logs")
 MAX_LOG_DISPLAY_CHARS = 2_000_000
@@ -227,7 +228,7 @@ def _mlflow_link(row: pd.Series):
         return ""
     return (
         f"{MLFLOW_BASE_URL}/#/experiments/{OMNI_MLFLOW_EXPERIMENT_ID}"
-        f"/runs/{run_id}/artifacts?workspace={MLFLOW_WORKSPACE}"
+        f"/runs/{run_id}/artifacts?workspace={OMNI_MLFLOW_WORKSPACE}"
     )
 
 
