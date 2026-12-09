@@ -83,6 +83,7 @@ Observability links (optional; no URLs are committed):
 export MLFLOW_TRACKING_URI='<mlflow tracking uri>'
 export MLFLOW_BASE_URL='<mlflow ui base url>'
 export MLFLOW_WORKSPACE='<workspace>'
+export OMNI_MLFLOW_WORKSPACE='<omni workspace>'   # optional; defaults to MLFLOW_WORKSPACE
 export OMNI_MLFLOW_EXPERIMENT_ID='<experiment id>'
 export GRAFANA_BASE_URL='<grafana base url>'
 export OMNI_GRAFANA_DASHBOARD_UID='<dashboard uid>'
