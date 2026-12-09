@@ -2834,6 +2834,22 @@ def render_competitive_analysis_section(df):
             st.markdown("---")
 
 
+def _overview_url_params():
+    """Encode the release selection, including version names for a custom pair."""
+    selected_pair = st.session_state.get("overview_release_pair")
+    if selected_pair is None:
+        return {}
+    params = {"ov_pair": selected_pair}
+    if selected_pair == "Custom":
+        baseline = st.session_state.get("overview_baseline_version")
+        comparison = st.session_state.get("overview_compare_version")
+        if baseline is not None:
+            params["ov_baseline"] = baseline
+        if comparison is not None:
+            params["ov_compare"] = comparison
+    return params
+
+
 @st.fragment
 def render_overview_section(df):
     """Render the Overview page — executive summary of the latest release."""
@@ -2933,15 +2949,6 @@ def render_overview_section(df):
                 key=version_2_key,
             )
 
-        with contextlib.suppress(Exception):
-            st.query_params.update(
-                {
-                    "ov_pair": custom_label,
-                    "ov_baseline": selected_version_1,
-                    "ov_compare": selected_version_2,
-                }
-            )
-
         version_1_is_vllm = selected_version_1.startswith("vLLM-")
         version_2_is_vllm = selected_version_2.startswith("vLLM-")
         is_vllm_pair = version_1_is_vllm and version_2_is_vllm
@@ -2981,8 +2988,19 @@ def render_overview_section(df):
             "vLLM-"
         )
 
-        with contextlib.suppress(Exception):
-            st.query_params.update({"ov_pair": selected_comparison})
+    # This fragment also runs on its own when the Overview selection changes.
+    current_params = {key: st.query_params.get_all(key) for key in st.query_params}
+    desired_params = {
+        key: value
+        for key, value in current_params.items()
+        if key not in {"ov_pair", "ov_baseline", "ov_compare"}
+    }
+    desired_params["section"] = ["overview"]
+    desired_params.update(
+        {key: [value] for key, value in _overview_url_params().items()}
+    )
+    if current_params != desired_params:
+        st.query_params.from_dict(desired_params)
 
     overview_versions = [ov_current, ov_previous, ov_upstream, *ov_additional]
     missing_exact_versions = [
@@ -14829,7 +14847,9 @@ def main():
             if active and active in SECTION_TO_SLUG:
                 slug = SECTION_TO_SLUG[active]
                 desired_params["section"] = slug
-                if slug in SECTION_FILTER_KEYS:
+                if slug == "overview":
+                    desired_params.update(_overview_url_params())
+                elif slug in SECTION_FILTER_KEYS:
                     for url_key, ss_key in SECTION_FILTER_KEYS[slug].items():
                         val = st.session_state.get(ss_key)
                         if val is not None:
