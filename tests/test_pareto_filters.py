@@ -45,6 +45,7 @@ def test_pareto_preserves_selections_and_plots_the_latest_run(
         **sample_csv_data.iloc[0].drop(points.columns, errors="ignore").to_dict()
     )
     data["total_tok/sec"] = 2 * points["output_tok/sec"]
+    data["intended concurrency"] = points["intended concurrency"].astype(float)
     data.to_csv(tmp_path / "consolidated_dashboard.csv", index=False)
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("S3_BUCKET", raising=False)
@@ -78,6 +79,9 @@ def test_pareto_preserves_selections_and_plots_the_latest_run(
         assert len(chart["data"]) == 1
         assert chart["data"][0]["name"] == f"{VARIANT} | MI355X (TP=1)"
         assert chart["data"][0]["y"] == [60, 120]
+        assert chart["data"][0]["text"] == ["1", "2"]
+        assert chart["layout"]["title"]["text"] == "gpt-oss-120b | ISL/OSL: 512/2048"
+        assert not chart["layout"].get("annotations")
 
     models = "pareto_model_select"
     app.multiselect(key=models).set_value([MODEL, OTHER_MODEL]).run()

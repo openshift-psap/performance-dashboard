@@ -5281,11 +5281,6 @@ def _render_pareto_charts(points, profile, y_column, throughput):
     models = sorted(points["model"].unique())
     multi_model = len(models) > 1
     models_label = ", ".join(_short_model_name(model) for model in models)
-    throughput_note = {
-        "Total": "Total Tokens/s (prompt + output)",
-        "Output": "Output Tokens/s only",
-        "Input": "Input Tokens/s (prompt only)",
-    }[throughput]
 
     e2e_traces, interactivity_traces = [], []
     groups = points.sort_values("conc", kind="stable").groupby(PARETO_TRACE_COLUMNS)
@@ -5298,7 +5293,10 @@ def _render_pareto_charts(points, profile, y_column, throughput):
         common = {
             "name": name,
             "y": group[y_column].tolist(),
-            "text": group["conc"].astype(str).tolist(),
+            "text": group["conc"]
+            .astype(str)
+            .str.replace(r"\.0$", "", regex=True)
+            .tolist(),
             "mode": "markers+lines+text",
             "marker": {
                 "size": 10,
@@ -5360,7 +5358,7 @@ def _render_pareto_charts(points, profile, y_column, throughput):
             )
             fig = go.Figure(data=traces)
             fig.update_layout(
-                title=f"{models_label} | ISL/OSL: {profile}<br><sup>Throughput = {throughput_note}</sup>",
+                title=f"{models_label} | ISL/OSL: {profile}",
                 xaxis_title=axis,
                 yaxis_title=f"{throughput} Token Throughput per GPU (tok/s/gpu)",
                 template="plotly_white_light",
@@ -5372,19 +5370,11 @@ def _render_pareto_charts(points, profile, y_column, throughput):
                     else "Version | Accelerator (Config)",
                     "font": {"size": 12},
                 },
+                margin={"t": 64},
                 height=600,
             )
-            fig.add_annotation(
-                text="Numbers on points = number of concurrent requests",
-                xref="paper",
-                yref="paper",
-                x=0.0,
-                y=1.05,
-                showarrow=False,
-                font={"size": 11, "color": "gray"},
-                xanchor="left",
-            )
             st.plotly_chart(fig, theme=None)
+            st.caption("Point labels show concurrent requests.")
 
 
 def _render_pareto_summary(points, y_column):
