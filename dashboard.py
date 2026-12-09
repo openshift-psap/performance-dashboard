@@ -6026,7 +6026,7 @@ def _render_pareto_charts(points, profile, y_column, throughput):
                 height=600,
             )
             fig.add_annotation(
-                text=f"{models_label} | ISL/OSL: {profile}",
+                text=f"{models_label}\u2003|\u2003ISL/OSL: {profile}",
                 xref="paper",
                 yref="paper",
                 x=0,
@@ -6035,7 +6035,7 @@ def _render_pareto_charts(points, profile, y_column, throughput):
                 yanchor="bottom",
                 yshift=30,
                 showarrow=False,
-                font={"size": 13},
+                font={"size": 16, "weight": 700},
             )
             fig.add_annotation(
                 text="Numbers on points = number of concurrent requests.",
