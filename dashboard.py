@@ -5353,9 +5353,7 @@ def _render_pareto_charts(points, profile, y_column, throughput):
     ):
         with tab:
             st.markdown(f"### Token Throughput per GPU vs. {axis.split(' (')[0]}")
-            st.markdown(
-                "💡 **Tip:** Click on the full screen view (⛶) of any graph to get a detailed view."
-            )
+            st.caption("Numbers on points = number of concurrent requests.")
             fig = go.Figure(data=traces)
             fig.update_layout(
                 title=f"{models_label} | ISL/OSL: {profile}",
@@ -5374,7 +5372,6 @@ def _render_pareto_charts(points, profile, y_column, throughput):
                 height=600,
             )
             st.plotly_chart(fig, theme=None)
-            st.caption("Point labels show concurrent requests.")
 
 
 def _render_pareto_summary(points, y_column):
