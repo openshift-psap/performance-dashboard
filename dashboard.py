@@ -1091,6 +1091,47 @@ def _model_family(model_name):
     return model_name
 
 
+def _overview_runs_by_config(df):
+    """Group comparable workloads and select the latest multi-turn sweep."""
+    multi_turn = df["profile"].eq("Multi-turn")
+    columns = [
+        "model",
+        "TP",
+        "accelerator",
+        "profile",
+        "custom_isl_osl",
+        "dataset",
+        "spec_decoding",
+        "prefix_caching",
+        "turns",
+    ]
+    # Prefix settings and sequence lengths distinguish multi-turn workloads.
+    keys = [
+        *[df[column] for column in columns],
+        df["multiturn_isl_osl"].where(multi_turn, ""),
+        df["prefix_tokens"].where(multi_turn, ""),
+        df["prefix_count"].where(multi_turn, ""),
+    ]
+    return {
+        config: latest_run_rows(rows) if config[3] == "Multi-turn" else rows
+        for config, rows in df.groupby(keys, sort=False)
+    }
+
+
+def _overview_config_profile(config):
+    """Show the workload settings that differentiate multi-turn comparisons."""
+    profile, custom_isl_osl = config[3:5]
+    if profile != "Multi-turn":
+        return _display_profile(profile, custom_isl_osl)
+    turns, isl_osl, prefix_tokens, prefix_count = config[-4:]
+    settings = [isl_osl, f"{turns}T"]
+    if prefix_tokens:
+        settings.append(f"{prefix_tokens}pt")
+    if prefix_count:
+        settings.append(f"{prefix_count}pc")
+    return f"{profile} {' · '.join(settings)}"
+
+
 def _compute_overview_data(
     df,
     current=None,
@@ -1148,54 +1189,25 @@ def _compute_overview_data(
         "higher_is_better": True,
     }
 
-    df_curr = _overview_rows_for_versions(df, [CURRENT])
-    df_prev = _overview_rows_for_versions(df, [PREVIOUS])
-    df_parity = _overview_rows_for_versions(df, [parity_current or CURRENT])
-    df_vllm = _overview_rows_for_versions(df, [VLLM]) if VLLM else df.iloc[0:0].copy()
-
-    def _combos(d):
-        return set(
-            zip(
-                d["model"],
-                d["TP"],
-                d["accelerator"],
-                d["profile"],
-                d["custom_isl_osl"],
-                d["dataset"],
-                d["spec_decoding"],
-                d["prefix_caching"],
-                d["turns"],
-            )
-        )
-
-    common_combos = sorted(_combos(df_curr) & _combos(df_prev))
+    parity_version = parity_current or CURRENT
+    version_rows = {
+        version: _overview_rows_for_versions(df, [version])
+        for version in {CURRENT, PREVIOUS, parity_version, VLLM}
+        if version
+    }
+    runs_by_version = {
+        version: _overview_runs_by_config(rows)
+        for version, rows in version_rows.items()
+    }
+    df_curr, df_prev = version_rows[CURRENT], version_rows[PREVIOUS]
+    current_runs, previous_runs = runs_by_version[CURRENT], runs_by_version[PREVIOUS]
+    common_combos = sorted(current_runs.keys() & previous_runs.keys())
 
     # Per-combo metric deltas (current vs previous)
     combo_results = []
-    for model, tp, accel, profile, cisl_osl, dset, sdec, pcache, turns in common_combos:
-        mask_c = (
-            (df_curr["model"] == model)
-            & (df_curr["TP"] == tp)
-            & (df_curr["accelerator"] == accel)
-            & (df_curr["profile"] == profile)
-            & (df_curr["custom_isl_osl"] == cisl_osl)
-            & (df_curr["dataset"] == dset)
-            & (df_curr["spec_decoding"] == sdec)
-            & (df_curr["prefix_caching"] == pcache)
-            & (df_curr["turns"] == turns)
-        )
-        mask_p = (
-            (df_prev["model"] == model)
-            & (df_prev["TP"] == tp)
-            & (df_prev["accelerator"] == accel)
-            & (df_prev["profile"] == profile)
-            & (df_prev["custom_isl_osl"] == cisl_osl)
-            & (df_prev["dataset"] == dset)
-            & (df_prev["spec_decoding"] == sdec)
-            & (df_prev["prefix_caching"] == pcache)
-            & (df_prev["turns"] == turns)
-        )
-        cd, pd_ = df_curr[mask_c], df_prev[mask_p]
+    for config in common_combos:
+        model, tp, accel, profile = config[:4]
+        cd, pd_ = current_runs[config], previous_runs[config]
         all_conc = set(cd["intended concurrency"].dropna().unique()) | set(
             pd_["intended concurrency"].dropna().unique()
         )
@@ -1206,11 +1218,8 @@ def _compute_overview_data(
             "tp": tp,
             "accelerator": accel,
             "profile": profile,
-            "custom_isl_osl": cisl_osl,
-            "dataset": dset,
-            "spec_decoding": sdec,
-            "prefix_caching": pcache,
-            "turns": turns,
+            "profile_display": _overview_config_profile(config),
+            "config": config,
         }
         for mname, mc in metrics_cfg.items():
             pct, better, _, _, similar = compare_two_datasets(
@@ -1378,37 +1387,18 @@ def _compute_overview_data(
         }
 
     # --- vLLM comparison on supported accelerators with matching data ---
-    common_vllm = sorted(_combos(df_parity) & _combos(df_vllm))
+    parity_runs = runs_by_version[parity_version]
+    vllm_runs = runs_by_version.get(VLLM, {})
+    common_vllm = sorted(parity_runs.keys() & vllm_runs.keys())
     vllm_results = []
     tput_cfg = metrics_cfg["Throughput"]
     ttft_cfg = metrics_cfg["TTFT P95"]
     itl_cfg = metrics_cfg["ITL P95"]
-    for model, tp, accel, profile, cisl_osl, dset, sdec, pcache, turns in common_vllm:
+    for config in common_vllm:
+        model, tp, accel = config[:3]
         if accel not in OVERVIEW_PARITY_ACCELERATORS:
             continue
-        mask_c = (
-            (df_parity["model"] == model)
-            & (df_parity["TP"] == tp)
-            & (df_parity["accelerator"] == accel)
-            & (df_parity["profile"] == profile)
-            & (df_parity["custom_isl_osl"] == cisl_osl)
-            & (df_parity["dataset"] == dset)
-            & (df_parity["spec_decoding"] == sdec)
-            & (df_parity["prefix_caching"] == pcache)
-            & (df_parity["turns"] == turns)
-        )
-        mask_v = (
-            (df_vllm["model"] == model)
-            & (df_vllm["TP"] == tp)
-            & (df_vllm["accelerator"] == accel)
-            & (df_vllm["profile"] == profile)
-            & (df_vllm["custom_isl_osl"] == cisl_osl)
-            & (df_vllm["dataset"] == dset)
-            & (df_vllm["spec_decoding"] == sdec)
-            & (df_vllm["prefix_caching"] == pcache)
-            & (df_vllm["turns"] == turns)
-        )
-        cd, vd = df_parity[mask_c], df_vllm[mask_v]
+        cd, vd = parity_runs[config], vllm_runs[config]
         all_conc = set(cd["intended concurrency"].dropna().unique()) | set(
             vd["intended concurrency"].dropna().unique()
         )
@@ -1422,14 +1412,11 @@ def _compute_overview_data(
         itl_pct, itl_better, _, _, itl_similar = compare_two_datasets(
             cd, vd, itl_cfg, conc_for_geomean
         )
-        profile_label = (
-            format_custom_isl_osl(cisl_osl) if cisl_osl else clean_profile_name(profile)
-        )
         vllm_results.append(
             {
                 "model": model,
                 "short_name": _short_model_name(model),
-                "profile": profile_label,
+                "profile": _overview_config_profile(config),
                 "tp": tp,
                 "pct": pct,
                 "better": better,
@@ -1441,12 +1428,7 @@ def _compute_overview_data(
                 "itl_better": itl_better,
                 "itl_similar": itl_similar,
                 "accelerator": accel,
-                "profile_raw": profile,
-                "custom_isl_osl": cisl_osl,
-                "dataset": dset,
-                "spec_decoding": sdec,
-                "prefix_caching": pcache,
-                "turns": turns,
+                "config": config,
             }
         )
 
@@ -1502,6 +1484,7 @@ def _compute_overview_data(
         "accel_rollup": accel_rollup,
         "family_rollup": family_rollup,
         "combo_results": combo_results,
+        "runs_by_version": runs_by_version,
         "vllm_results": vllm_with_data,
         "vllm_ttft_data": vllm_ttft_data,
         "vllm_itl_data": vllm_itl_data,
@@ -3041,7 +3024,7 @@ def render_overview_section(df):
         if bg:
             bg_detail = (
                 f"<b>{bg['short_name']}</b> on {_accel_display(bg['accelerator'])} "
-                f"(TP{bg['tp']}, {_display_profile(bg['profile'], bg.get('custom_isl_osl', ''))})"
+                f"(TP{bg['tp']}, {bg['profile_display']})"
             )
         st.markdown(
             f"""<div class="overview-card"><details><summary>
@@ -3070,7 +3053,7 @@ combinations.<br><br>
         if wc:
             wr_detail = (
                 f"<b>{wc['short_name']}</b> on {_accel_display(wc['accelerator'])} "
-                f"(TP{wc['tp']}, {_display_profile(wc['profile'], wc.get('custom_isl_osl', ''))})"
+                f"(TP{wc['tp']}, {wc['profile_display']})"
                 f" — metric: <b>{wm}</b>"
             )
         st.markdown(
@@ -3098,7 +3081,7 @@ P95 ITL (normalised: negative = regression).<br><br>
             pct = r.get("Throughput_pct")
             loss_lines += (
                 f"• {r['short_name']} on {_accel_display(r['accelerator'])} "
-                f"(TP{r['tp']}, {_display_profile(r['profile'], r.get('custom_isl_osl', ''))}): "
+                f"(TP{r['tp']}, {r['profile_display']}): "
                 f"<span class='val-red'>{pct:+.1f} %</span><br>"
             )
         st.markdown(
@@ -3271,18 +3254,8 @@ Changes within ±{NEUTRAL_THRESHOLD_PCT:.0f} % are not counted as losses.<br><br
             short_name = r["short_name"]
             profile_display = r["profile"]
 
-            mask_common = (
-                (df["model"] == r["model"])
-                & (df["TP"] == r["tp"])
-                & (df["accelerator"] == r["accelerator"])
-                & (df["profile"] == r["profile_raw"])
-                & (df["custom_isl_osl"] == r["custom_isl_osl"])
-                & (df["dataset"] == r["dataset"])
-                & (df["spec_decoding"] == r["spec_decoding"])
-                & (df["prefix_caching"] == r["prefix_caching"])
-            )
-            df_v1 = df[mask_common & _overview_version_mask(df, [ov_parity_current])]
-            df_v2 = df[mask_common & _overview_version_mask(df, [ov_upstream])]
+            df_v1 = data["runs_by_version"][ov_parity_current][r["config"]]
+            df_v2 = data["runs_by_version"][ov_upstream][r["config"]]
 
             if df_v1.empty or df_v2.empty:
                 st.warning("No data available for this comparison.")
@@ -3667,12 +3640,7 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
                 fam_accels = sorted(
                     {_accel_display(r["accelerator"]) for r in info["results"]}
                 )
-                fam_profiles = sorted(
-                    {
-                        _display_profile(r["profile"], r.get("custom_isl_osl", ""))
-                        for r in info["results"]
-                    }
-                )
+                fam_profiles = sorted({r["profile_display"] for r in info["results"]})
                 n_combos = len(info["results"])
 
                 detail_lines = ""
@@ -3687,7 +3655,7 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
                         if r.get("Throughput_similar")
                         else ("🟢" if pct > 0 else "🔴")
                     )
-                    prof = _display_profile(r["profile"], r.get("custom_isl_osl", ""))
+                    prof = r["profile_display"]
                     detail_lines += (
                         f"• {icon} <b>{r['short_name']}</b> "
                         f"TP{r['tp']} · {_accel_display(r['accelerator'])} · {prof}: "
@@ -3769,12 +3737,7 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
             accel_families = sorted(
                 {_model_family(r["model"]) for r in info["results"]}
             )
-            accel_profiles = sorted(
-                {
-                    _display_profile(r["profile"], r.get("custom_isl_osl", ""))
-                    for r in info["results"]
-                }
-            )
+            accel_profiles = sorted({r["profile_display"] for r in info["results"]})
             n_combos = len(info["results"])
 
             detail_lines = ""
@@ -3787,7 +3750,7 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
                 icon = (
                     "🟡" if r.get("Throughput_similar") else ("🟢" if pct > 0 else "🔴")
                 )
-                prof = _display_profile(r["profile"], r.get("custom_isl_osl", ""))
+                prof = r["profile_display"]
                 detail_lines += (
                     f"• {icon} <b>{r['short_name']}</b> "
                     f"TP{r['tp']} · {prof}: "
@@ -3887,25 +3850,11 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
     }
 
     @st.dialog("Version Comparison — Metric Details", width="large")
-    def _show_hm_compare_dialog(
-        model, tp, accel, profile, cisl_osl, dset, sdec, pcache, turns=1
-    ):
-        short_name = _short_model_name(model)
-        profile_display = _display_profile(profile, cisl_osl)
-
-        mask_common = (
-            (df["model"] == model)
-            & (df["TP"] == tp)
-            & (df["accelerator"] == accel)
-            & (df["profile"] == profile)
-            & (df["custom_isl_osl"] == cisl_osl)
-            & (df["dataset"] == dset)
-            & (df["spec_decoding"] == sdec)
-            & (df["prefix_caching"] == pcache)
-            & (df["turns"] == turns)
-        )
-        df_v1 = df[mask_common & _overview_version_mask(df, [ov_current])]
-        df_v2 = df[mask_common & _overview_version_mask(df, [ov_previous])]
+    def _show_hm_compare_dialog(r):
+        short_name, tp, accel = r["short_name"], r["tp"], r["accelerator"]
+        profile_display = r["profile_display"]
+        df_v1 = data["runs_by_version"][ov_current][r["config"]]
+        df_v2 = data["runs_by_version"][ov_previous][r["config"]]
 
         if df_v1.empty or df_v2.empty:
             st.warning("No data available for this comparison.")
@@ -4100,7 +4049,7 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
                 key=lambda r: (
                     r["short_name"].lower(),
                     r["tp"],
-                    _display_profile(r["profile"], r.get("custom_isl_osl", "")).lower(),
+                    r["profile_display"].lower(),
                 ),
                 reverse=(direction == "Z → A"),
             )
@@ -4108,7 +4057,7 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
         if label == "Profile":
             rows.sort(
                 key=lambda r: (
-                    _display_profile(r["profile"], r.get("custom_isl_osl", "")).lower(),
+                    r["profile_display"].lower(),
                     r["short_name"].lower(),
                     r["tp"],
                 ),
@@ -4123,7 +4072,7 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
             key=lambda r: (
                 r["short_name"].lower(),
                 r["tp"],
-                _display_profile(r["profile"], r.get("custom_isl_osl", "")).lower(),
+                r["profile_display"].lower(),
             )
         )
         reverse = (direction == "Best first") == higher_is_better
@@ -4174,20 +4123,9 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
                 horizontal=True,
                 key=f"hm_sort_dir_{accel}_{_hm_dir_key}",
             )
-        seen = {}
-        for r in _hm_sorted_results(info["results"], _hm_sort_label, _hm_sort_dir):
-            key = (
-                r["model"],
-                r["tp"],
-                r["profile"],
-                r.get("custom_isl_osl", ""),
-                r.get("dataset", ""),
-                r.get("spec_decoding", ""),
-                r.get("prefix_caching", ""),
-                r.get("turns", 1),
-            )
-            if key not in seen:
-                seen[key] = r
+        sorted_results = _hm_sorted_results(
+            info["results"], _hm_sort_label, _hm_sort_dir
+        )
 
         # Header row
         _hdr_base = (
@@ -4215,15 +4153,12 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
         )
 
         # Data rows
-        _n_rows = len(seen)
         _prev_model_name = None
         _prev_profile = None
-        for i, (
-            (_model_key, tp, profile, cisl_osl, _dset, _sdec, _pc, _turns),
-            r,
-        ) in enumerate(seen.items()):
+        for i, r in enumerate(sorted_results):
             sname = r["short_name"]
-            profile_short = _display_profile(profile, cisl_osl)
+            tp = r["tp"]
+            profile_short = r["profile_display"]
             _new_group = (_hm_sort_label == "Model" and sname != _prev_model_name) or (
                 _hm_sort_label == "Profile" and profile_short != _prev_profile
             )
@@ -4267,17 +4202,7 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
                     key=f"hm_cmp_{accel}_{i}",
                     help=f"Compare {sname} (TP{tp}) {profile_short}",
                 ):
-                    _show_hm_compare_dialog(
-                        r["model"],
-                        tp,
-                        accel,
-                        profile,
-                        cisl_osl,
-                        _dset,
-                        _sdec,
-                        _pc,
-                        _turns,
-                    )
+                    _show_hm_compare_dialog(r)
 
     st.markdown("---")
 
