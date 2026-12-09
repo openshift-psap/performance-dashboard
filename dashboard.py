@@ -199,11 +199,16 @@ OVERVIEW_RELEASE_PAIRS = [
     # ── RHAIIS 3.6 release pairs ────────────────────────────────────
     {
         "current": "RHAIIS-3.6-GA",
+        "previous": "RHAIIS-3.5-GA",
+        "upstream": "vLLM-0.31.0",
+        "additional": [],
+    },
+    {
+        "current": "RHAIIS-3.6-GA",
         "previous": "RHAIIS-3.6-fast2",
         "upstream": "vLLM-0.31.0",
         "additional": [],
     },
-    # ── RHAIIS 3.5 release pairs ────────────────────────────────────
     {
         "current": "RHAIIS-3.6-fast2",
         "previous": "RHAIIS-3.6-fast1",
@@ -216,6 +221,7 @@ OVERVIEW_RELEASE_PAIRS = [
         "upstream": "vLLM-0.26.0",
         "additional": [],
     },
+    # ── RHAIIS 3.5 release pairs ────────────────────────────────────
     {
         "current": "RHAIIS-3.5-GA",
         "previous": "RHAIIS-3.4-GA",
