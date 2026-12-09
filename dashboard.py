@@ -5991,7 +5991,6 @@ def _render_pareto_charts(points, profile, y_column, throughput):
         """,
         unsafe_allow_html=True,
     )
-    st.caption(f"{models_label} | ISL/OSL: {profile}")
     chart_title = f"{throughput} Token Throughput per GPU"
     tabs = st.tabs(
         ["📊 Throughput vs. End-to-End Latency", "📈 Throughput vs. Interactivity"]
@@ -6023,8 +6022,20 @@ def _render_pareto_charts(points, profile, y_column, throughput):
                     else "Version | Accelerator (Config)",
                     "font": {"size": 12},
                 },
-                margin={"t": 88},
+                margin={"t": 110},
                 height=600,
+            )
+            fig.add_annotation(
+                text=f"{models_label} | ISL/OSL: {profile}",
+                xref="paper",
+                yref="paper",
+                x=0,
+                y=1,
+                xanchor="left",
+                yanchor="bottom",
+                yshift=30,
+                showarrow=False,
+                font={"size": 13},
             )
             fig.add_annotation(
                 text="Numbers on points = number of concurrent requests.",

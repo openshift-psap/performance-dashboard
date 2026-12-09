@@ -81,9 +81,12 @@ def test_pareto_preserves_selections_and_plots_the_latest_run(
         assert chart["data"][0]["y"] == [60, 120]
         assert chart["data"][0]["text"] == ["1", "2"]
         assert chart["layout"]["title"]["text"] == "Output Token Throughput per GPU"
-        assert chart["layout"]["annotations"][0]["text"] == (
-            "Numbers on points = number of concurrent requests."
-        )
+        assert [
+            annotation["text"] for annotation in chart["layout"]["annotations"]
+        ] == [
+            "gpt-oss-120b | ISL/OSL: 512/2048",
+            "Numbers on points = number of concurrent requests.",
+        ]
 
     models = "pareto_model_select"
     app.multiselect(key=models).set_value([MODEL, OTHER_MODEL]).run()
