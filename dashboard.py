@@ -915,11 +915,8 @@ def _model_family(model_name):
     return model_name
 
 
-def _latest_overview_run_rows(rows):
-    """Keep every row from the latest run in a comparison slice."""
-    if rows.empty:
-        return rows
-
+def _benchmark_runs(rows):
+    """Return each row's run ID and the run history in selection order."""
     run_start = pd.to_numeric(
         rows.get("guidellm_start_time_ms", pd.Series(np.nan, index=rows.index)),
         errors="coerce",
@@ -933,13 +930,32 @@ def _latest_overview_run_rows(rows):
     run_id = run_id.mask(
         run_id.eq(""), "legacy:" + run_start.astype("string").fillna("unknown")
     )
-    started_by_run = run_start.groupby(run_id, sort=False).transform("max")
+    history = (
+        pd.DataFrame(
+            {
+                "run_id": run_id.to_numpy(),
+                "start_time": run_start.to_numpy(),
+                "position": range(len(rows)),
+            }
+        )
+        .groupby("run_id", sort=False)
+        .agg(start_time=("start_time", "max"), position=("position", "max"))
+    )
     # Match the CSV order when a run has no time, or when start times tie.
-    if started_by_run.notna().all():
-        newest = run_id[started_by_run.eq(started_by_run.max())].iloc[-1]
-    else:
-        newest = run_id.iloc[-1]
-    return rows.loc[run_id.eq(newest)]
+    order = (
+        ["position"]
+        if history["start_time"].isna().any()
+        else ["start_time", "position"]
+    )
+    return run_id, history.sort_values(order, kind="stable")
+
+
+def _latest_run_rows(rows):
+    """Keep every row from the latest run in a comparison slice."""
+    if rows.empty:
+        return rows
+    run_ids, history = _benchmark_runs(rows)
+    return rows.loc[run_ids.eq(history.index[-1])]
 
 
 def _overview_runs_by_config(df):
@@ -964,7 +980,7 @@ def _overview_runs_by_config(df):
         df["prefix_count"].where(multi_turn, ""),
     ]
     return {
-        config: _latest_overview_run_rows(rows) if config[3] == "Multi-turn" else rows
+        config: _latest_run_rows(rows) if config[3] == "Multi-turn" else rows
         for config, rows in df.groupby(keys, sort=False)
     }
 
@@ -4200,6 +4216,70 @@ def _format_env_vars_hover(value):
     return f"<br>{preview}" if preview else "None configured"
 
 
+def _performance_plot_run_metadata(rows, series_column):
+    """Split repeated benchmark configurations into their individual run IDs."""
+    rows = rows.copy()
+    rows["uuid"] = (
+        rows.get("uuid", pd.Series("", index=rows.index))
+        .fillna("")
+        .astype(str)
+        .str.strip()
+    )
+
+    def _runtime_args_key(value):
+        return ";".join(
+            sorted(" ".join(part.split()) for part in value.split(";") if part.strip())
+        )
+
+    runtime_args = rows.get("runtime_args", pd.Series("", index=rows.index))
+    runs = (
+        rows[[series_column, "uuid"]]
+        .assign(
+            runtime_config=runtime_args.fillna("").astype(str).map(_runtime_args_key)
+        )
+        .loc[rows["uuid"].ne("")]
+        .drop_duplicates([series_column, "uuid"])
+        .sort_values([series_column, "uuid"])
+    )
+    series_runs = runs.groupby(series_column)
+    run_counts = series_runs["uuid"].size()
+    variant_count = series_runs["runtime_config"].transform("nunique")
+    repeated = variant_count.eq(1) & series_runs.cumcount().gt(0)
+    runs["line_opacity"] = np.where(repeated, 0.55, 1.0)
+    rows = rows.join(
+        runs.set_index([series_column, "uuid"])[["line_opacity"]],
+        on=[series_column, "uuid"],
+    )
+    rows["line_opacity"] = rows["line_opacity"].fillna(1.0)
+    duplicates = rows[series_column].map(run_counts).gt(1)
+    rows["line_style"] = np.where(duplicates, "dot", "solid")
+    rows["trace_label"] = rows[series_column].mask(
+        duplicates & rows["uuid"].ne(""),
+        rows[series_column] + " | UUID=" + rows["uuid"],
+    )
+    return rows
+
+
+def _style_performance_plot_runs(fig, rows, series_column):
+    """Keep each run selectable and give repeats the same series color."""
+    by_trace = rows.drop_duplicates("trace_label").set_index("trace_label")
+    colors = {}
+    for trace in fig.data:
+        trace_key = trace.name
+        row = by_trace.loc[trace_key]
+        series = row[series_column]
+        color = colors.setdefault(series, trace.line.color)
+        trace.meta = trace_key
+        trace.legendgroup = series
+        trace.line.color = color
+        trace.line.dash = row["line_style"]
+        trace.marker.color = color
+        trace.opacity = row["line_opacity"]
+        if row["line_style"] == "dot" and row["uuid"]:
+            trace.name = f"{series} | run {row['uuid'][:8]}"
+    fig.update_layout(legend={"groupclick": "toggleitem"})
+
+
 def _performance_plot_chart_key(plot_df, trace_column, x_column, y_column):
     """Reset point selections when the plotted data or axes change."""
     chart_columns = plot_df[[trace_column, x_column, y_column]].astype(str)
@@ -4558,6 +4638,9 @@ def render_performance_plots_section(filtered_df, per_turn_df=None, use_expander
         if _has_dp_data:
             _sort_cols.append("DP")
         filtered_df_sorted = filtered_df.sort_values(_sort_cols).copy()
+        filtered_df_sorted = _performance_plot_run_metadata(
+            filtered_df_sorted, "run_identifier"
+        )
         filtered_df_sorted["runtime_args_preview"] = filtered_df_sorted.get(
             "runtime_args", pd.Series("", index=filtered_df_sorted.index)
         ).map(_format_runtime_args_hover)
@@ -4571,6 +4654,7 @@ def render_performance_plots_section(filtered_df, per_turn_df=None, use_expander
                 "accelerator": True,
                 "model": True,
                 "version": True,
+                "uuid": True,
                 "runtime_args_preview": True,
             }
             if (
@@ -4809,17 +4893,18 @@ def render_performance_plots_section(filtered_df, per_turn_df=None, use_expander
                 st.info(f"No per-turn data available for '{y_axis_label}'.")
                 fig = None
             else:
+                _pt_valid = _performance_plot_run_metadata(_pt_valid, "_plot_label")
                 fig = px.line(
                     _pt_valid.sort_values("turn_index"),
                     x="turn_index",
                     y=y_axis,
-                    color="_plot_label",
+                    color="trace_label",
                     markers=True,
                     title=f"Turn vs. {y_axis_label}{_isl_osl_subtitle}",
                     labels={
                         "turn_index": "Turn",
                         y_axis: y_axis_display_label,
-                        "_plot_label": "Run | Concurrency",
+                        "trace_label": "Run | Concurrency",
                         "accelerator": "Accelerator",
                         "model": "Model",
                         "version": "Version",
@@ -4847,13 +4932,13 @@ def render_performance_plots_section(filtered_df, per_turn_df=None, use_expander
                 filtered_df_sorted.sort_values(by=x_axis),
                 x=x_axis,
                 y=y_axis,
-                color="run_identifier",
+                color="trace_label",
                 markers=True,
                 title=f"{x_axis_label} vs. {y_axis_label}{_isl_osl_subtitle}",
                 labels={
                     x_axis: x_axis_label,
                     y_axis: y_axis_display_label,
-                    "run_identifier": "Run",
+                    "trace_label": "Run",
                     "accelerator": "Accelerator",
                     "model": "Model",
                     "version": "Version",
@@ -4863,9 +4948,7 @@ def render_performance_plots_section(filtered_df, per_turn_df=None, use_expander
                 template="plotly_white_light",
                 hover_data=_plot_hover_data(filtered_df_sorted),
                 category_orders={
-                    "run_identifier": filtered_df_sorted["run_identifier"]
-                    .unique()
-                    .tolist()
+                    "trace_label": filtered_df_sorted["trace_label"].unique().tolist()
                 },
             )
             _legend_parts = "Accelerator | Model | Version | TP"
@@ -4879,7 +4962,9 @@ def render_performance_plots_section(filtered_df, per_turn_df=None, use_expander
             )
         if fig is not None:
             plot_data = _pt_valid if _is_turn_view else filtered_df_sorted
-            trace_column = "_plot_label" if _is_turn_view else "run_identifier"
+            series_column = "_plot_label" if _is_turn_view else "run_identifier"
+            _style_performance_plot_runs(fig, plot_data, series_column)
+            trace_column = "trace_label"
             plot_x = "turn_index" if _is_turn_view else x_axis
             base_chart_key = _performance_plot_chart_key(
                 plot_data, trace_column, plot_x, y_axis
@@ -4913,6 +4998,11 @@ def render_performance_plots_section(filtered_df, per_turn_df=None, use_expander
         with caption_col2:
             st.caption("📜 **Tip**: Scroll within the legend box to see all runs")
         if fig is not None:
+            if plot_data["line_style"].eq("dot").any():
+                st.caption(
+                    "Dotted lines show separate run IDs for the same configuration. "
+                    "Hover over a point to see its UUID and runtime arguments."
+                )
             _render_performance_plot_data(
                 plot_data, fig, trace_column, plot_x, y_axis, selection_key
             )
@@ -6655,8 +6745,8 @@ def render_compare_versions_summary_section(df, use_expander=True):
                     )
             return sorted(configs)
 
-        def _slice_by_config(df, model, config):
-            """Return rows matching model and config tuple."""
+        def _slice_by_config(df, model, config, latest_only=True):
+            """Return rows from the latest matching model and configuration run."""
             model_data = df[df["model"] == model]
             ptype, pval = config[0], config[1]
             if ptype == "DP" and _has_dp:
@@ -6672,7 +6762,8 @@ def render_compare_versions_summary_section(df, use_expander=True):
                 mask = mask & (model_data["turns"] == turns)
                 mask = mask & (model_data["prefix_tokens"] == pt)
                 mask = mask & (model_data["prefix_count"] == pc)
-            return model_data[mask]
+            rows = model_data[mask]
+            return _latest_run_rows(rows) if latest_only else rows
 
         def _config_label(config):
             ptype, pval = config[0], config[1]
@@ -6922,7 +7013,11 @@ def render_compare_versions_summary_section(df, use_expander=True):
 
         get_comparison_result = compare_two_datasets
 
-        # Check for duplicate rows within each comparison slice
+        st.caption(
+            "Metrics use the latest matching run for each version and configuration. "
+            "When a run has no start time, the dashboard uses CSV order."
+        )
+        run_warnings = []
         dup_warnings = []
         _seen_dup_checks = set()
         for model, v1_cfg, v2_cfg in comparison_pairs:
@@ -6934,20 +7029,53 @@ def render_compare_versions_summary_section(df, use_expander=True):
                 if dup_key in _seen_dup_checks:
                     continue
                 _seen_dup_checks.add(dup_key)
-                subset = _slice_by_config(df_check, model, cfg)
+                all_rows = _slice_by_config(df_check, model, cfg, latest_only=False)
+                run_ids, history = _benchmark_runs(all_rows)
+                if history.empty:
+                    continue
+                latest_id = history.index[-1]
+                subset = all_rows.loc[run_ids.eq(latest_id)]
+                m_short = model.split("/")[-1] if "/" in model else model
+                if len(history) > 1:
+                    run_details = []
+                    for run_id, run in history.iterrows():
+                        start_time = pd.to_datetime(
+                            run["start_time"], unit="ms", utc=True, errors="coerce"
+                        )
+                        started = (
+                            start_time.strftime("%Y-%m-%d %H:%M:%S UTC")
+                            if pd.notna(start_time)
+                            else "start time unavailable"
+                        )
+                        run_label = (
+                            "run ID unavailable"
+                            if run_id.startswith("legacy:")
+                            else f"run `{run_id}`"
+                        )
+                        status = "used" if run_id == latest_id else "excluded"
+                        run_details.append(f"{started} ({run_label}, {status})")
+                    run_warnings.append(
+                        f"**{ver_name}** — {m_short} ({_config_label(cfg)})\n"
+                        + "\n".join(f"  - {detail}" for detail in run_details)
+                    )
                 conc_counts = subset["intended concurrency"].value_counts()
                 dups = conc_counts[conc_counts > 1]
                 if not dups.empty:
-                    m_short = model.split("/")[-1] if "/" in model else model
                     conc_list = ", ".join(str(int(c)) for c in sorted(dups.index))
                     dup_warnings.append(
                         f"**{ver_name}** — {m_short} ({_config_label(cfg)}): "
                         f"duplicate rows at concurrency {conc_list}"
                     )
+        if run_warnings:
+            st.warning(
+                "⚠️ **Multiple runs found** — Compare Versions uses the latest "
+                "matching run. Start times are shown in UTC.\n\n"
+                + "\n".join(f"- {w}" for w in run_warnings)
+            )
         if dup_warnings:
             st.warning(
-                "⚠️ **Duplicate data rows detected** — geometric mean results may be "
-                "skewed. Consider removing duplicates from the CSV.\n\n"
+                "⚠️ **Duplicate rows within the selected latest run** — "
+                "geometric mean results may be skewed.\n\n"
                 + "\n".join(f"- {w}" for w in dup_warnings)
             )
 
@@ -7295,7 +7423,7 @@ def render_compare_versions_summary_section(df, use_expander=True):
             )
 
             # Show only source rows represented by the model/config pairs in the
-            # comparison table, limited to the selected concurrency levels.
+            # comparison table, using the same latest-run slices as the metrics.
             filtered_data = build_compare_filtered_rows(
                 df_v1,
                 df_v2,
