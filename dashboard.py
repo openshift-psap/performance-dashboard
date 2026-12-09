@@ -65,6 +65,19 @@ P50_THRESHOLD_PCT = 5.0
 
 # P95 latency metrics: TTFT P95 and ITL P95.
 P95_THRESHOLD_PCT = 10.0
+TTFT_P95_DELAY_FLOOR_MS = 1000.0  # Provisional TTFT cutoff.
+TTFT_MIN_QUALIFYING_LEVELS = 2
+TTFT_COLOR_CRITERIA = (
+    "**TTFT** is green when both geometric means decrease and red when both increase. "
+    f"The absolute geometric mean deltas must exceed {P50_THRESHOLD_PCT:.0f}% "
+    f"for P50 and {P95_THRESHOLD_PCT:.0f}% for P95. "
+    f"P50 must change in that direction by more than {P50_THRESHOLD_PCT:.0f}% "
+    f"at {TTFT_MIN_QUALIFYING_LEVELS} or more matched concurrency levels. "
+    f"P95 must change in that direction by more than both {P95_THRESHOLD_PCT:.0f}% "
+    f"and {TTFT_P95_DELAY_FLOOR_MS / 1000:.1f} s at each of "
+    f"{TTFT_MIN_QUALIFYING_LEVELS} or more matched concurrency levels. "
+    "Qualifying levels are counted independently for P50 and P95."
+)
 
 P95_COLUMNS = frozenset({"ttft_p95", "itl_p95"})
 
@@ -613,6 +626,185 @@ def geometric_mean(values):
     if len(positive) == 0:
         return None
     return float(np.exp(np.mean(np.log(positive))))
+
+
+def _compare_ttft(current, previous, concurrencies):
+    """Compare TTFT with equal weight per matched concurrency level."""
+    columns = ["ttft_median", "ttft_p95"]
+    concurrency = "intended concurrency"
+
+    def per_level(frame):
+        values = frame.reindex(columns=[concurrency, *columns])
+        values = values.loc[values[concurrency].isin(concurrencies)].copy()
+        latency = values[columns].apply(pd.to_numeric, errors="coerce")
+        values[columns] = latency.where(np.isfinite(latency) & latency.gt(0))
+        return values.groupby(concurrency, observed=True)[columns].median()
+
+    current_levels = per_level(current)
+    previous_levels = per_level(previous)
+
+    def change_pct(pairs):
+        # Round away floating point noise at the exact percentage boundaries.
+        log_ratios = np.log(pairs["current"]) - np.log(pairs["previous"])
+        return round(float(np.expm1(log_ratios.mean()) * 100), 10)
+
+    def compare(column, threshold_pct, floor_ms=0):
+        pairs = pd.concat(
+            [
+                previous_levels[column].rename("previous"),
+                current_levels[column].rename("current"),
+            ],
+            axis=1,
+            join="inner",
+        ).dropna()
+        pct = change_pct(pairs) if not pairs.empty else None
+        direction = 0
+        if pct is not None and abs(pct) > threshold_pct:
+            direction = 1 if pct > 0 else -1
+
+        delay = pairs["current"] - pairs["previous"]
+        relative_cutoff = pairs["previous"] * threshold_pct
+        return {
+            "pairs": pairs,
+            "pct": pct,
+            "before": geometric_mean(pairs["previous"]),
+            "after": geometric_mean(pairs["current"]),
+            "direction": direction,
+            "slower_levels": int(
+                ((delay > floor_ms) & (delay * 100 > relative_cutoff)).sum()
+            ),
+            "faster_levels": int(
+                ((delay < -floor_ms) & (delay * 100 < -relative_cutoff)).sum()
+            ),
+        }
+
+    p50 = compare("ttft_median", P50_THRESHOLD_PCT)
+    p95 = compare("ttft_p95", P95_THRESHOLD_PCT, TTFT_P95_DELAY_FLOOR_MS)
+    p50_direction = p50["direction"]
+    p95_direction = p95["direction"]
+
+    status = "similar"
+    review_reasons = []
+    if p50_direction or p95_direction:
+        status = "review"
+        if p50_direction == p95_direction:
+            change = "a slowdown" if p95_direction > 0 else "an improvement"
+            key = "slower_levels" if p95_direction > 0 else "faster_levels"
+            for label, metric, cutoff in (
+                ("P50", p50, f"{P50_THRESHOLD_PCT:.0f}%"),
+                (
+                    "P95",
+                    p95,
+                    f"both {P95_THRESHOLD_PCT:.0f}% and "
+                    f"{TTFT_P95_DELAY_FLOOR_MS / 1000:.1f} s",
+                ),
+            ):
+                if metric[key] < TTFT_MIN_QUALIFYING_LEVELS:
+                    review_reasons.append(
+                        f"{label} changed {metric['pct']:+.1f}% overall. Only "
+                        f"{metric[key]} of {len(metric['pairs'])} matched concurrency "
+                        f"levels showed {change} of more than {cutoff} "
+                        f"(minimum {TTFT_MIN_QUALIFYING_LEVELS})."
+                    )
+            if not review_reasons:
+                status = "regression" if p95_direction > 0 else "improvement"
+        elif p50_direction and p95_direction:
+            review_reasons.append(
+                f"The P50 ({p50['pct']:+.1f}%) and P95 ({p95['pct']:+.1f}%) "
+                "geometric means moved in opposite directions."
+            )
+        else:
+            if p50_direction:
+                changed, other, other_pct, cutoff = (
+                    "P50",
+                    "P95",
+                    p95["pct"],
+                    P95_THRESHOLD_PCT,
+                )
+            else:
+                changed, other, other_pct, cutoff = (
+                    "P95",
+                    "P50",
+                    p50["pct"],
+                    P50_THRESHOLD_PCT,
+                )
+            changed_cutoff = P50_THRESHOLD_PCT if p50_direction else P95_THRESHOLD_PCT
+            review_reasons.append(
+                f"{changed} crossed its geometric mean threshold of {changed_cutoff:.0f}%."
+            )
+            if other_pct is None:
+                review_reasons.append(f"{other} has no matched values.")
+            else:
+                review_reasons.append(
+                    f"{other} stayed within ±{cutoff:.0f}% ({other_pct:+.1f}%)."
+                )
+
+    details = []
+    for label, metric in (("P95", p95), ("P50", p50)):
+        before, after = metric["before"], metric["after"]
+        if before is None or after is None:
+            details.append(f"{label} unavailable")
+        else:
+            count = len(metric["pairs"])
+            details.append(
+                f"{label} {before / 1000:.2f} → {after / 1000:.2f} s "
+                f"({metric['pct']:+.1f}%, {(after - before) / 1000:+.2f} s) · "
+                f"{metric['faster_levels']}/{count} faster, "
+                f"{metric['slower_levels']}/{count} slower beyond thresholds"
+            )
+
+    if p95_direction:
+        direction_label = "slower" if p95_direction > 0 else "faster"
+        if p50_direction == p95_direction:
+            details.append(f"P50 also {direction_label}")
+        elif p50_direction:
+            p50_label = "slower" if p50_direction > 0 else "faster"
+            details.append(f"P50 {p50_label} while P95 {direction_label}")
+        elif p50["pct"] is not None:
+            details.append("P95 only in the geometric mean")
+
+        p95_pairs = p95["pairs"]
+        if len(p95_pairs) == 1:
+            details.append("Only one matched P95 level")
+        else:
+            ratios = p95_pairs["current"] / p95_pairs["previous"]
+            most_influential = (p95_direction * ratios).idxmax()
+            without_it = change_pct(p95_pairs.drop(index=most_influential))
+            if p95_direction * without_it <= P95_THRESHOLD_PCT:
+                details.append(
+                    f"P95 flag depends on C={most_influential:g} "
+                    f"(without it {without_it:+.1f}%)"
+                )
+        delta_in_direction = p95_direction * (
+            p95_pairs["current"] - p95_pairs["previous"]
+        )
+        if (delta_in_direction <= TTFT_P95_DELAY_FLOOR_MS).all():
+            details.append(
+                f"No P95 level is more than "
+                f"{TTFT_P95_DELAY_FLOOR_MS / 1000:.1f} s {direction_label}"
+            )
+    elif p50_direction:
+        details.append("P50 slower" if p50_direction > 0 else "P50 faster")
+
+    return {
+        "TTFT P50": p50,
+        "TTFT P95": p95,
+        "status": status,
+        "review_reason": " ".join(review_reasons),
+        "detail": " · ".join(details),
+    }
+
+
+def _format_ttft_p95_summary(ttft, version):
+    """Display the P95 delta with the combined P50/P95 status."""
+    pct = ttft["TTFT P95"]["pct"]
+    status = ttft["status"]
+    symbols = {"regression": "🔴", "improvement": "🟢", "review": "🟡", "similar": "🟡"}
+    if pct is None:
+        return "🟡 N/A · Review" if status == "review" else "N/A"
+    sign = "+" if pct > 0 else ""
+    suffix = " · Review" if status == "review" else ""
+    return f"{symbols[status]} {version} ({sign}{pct:.1f}%){suffix}"
 
 
 def compare_two_datasets(data_a, data_b, metric_config, user_conc_set):
@@ -1176,18 +1368,10 @@ def _compute_overview_data(
         },
     }
 
-    # Background P50 values used only to flag the TTFT/ITL P95 heatmap cells.
-    p50_metrics_cfg = {
-        "TTFT P50": {
-            "column": "ttft_median",
-            "aggregation": "geom_mean",
-            "higher_is_better": False,
-        },
-        "ITL P50": {
-            "column": "itl_median",
-            "aggregation": "geom_mean",
-            "higher_is_better": False,
-        },
+    itl_p50_cfg = {
+        "column": "itl_median",
+        "aggregation": "geom_mean",
+        "higher_is_better": False,
     }
     total_tput_cfg = {
         "column": "total_tok/sec",
@@ -1234,8 +1418,15 @@ def _compute_overview_data(
             row[f"{mname}_pct"] = pct
             row[f"{mname}_better"] = better
             row[f"{mname}_similar"] = similar
-        for mname, mc in p50_metrics_cfg.items():
-            row[f"{mname}_pct"] = compare_two_datasets(cd, pd_, mc, conc_for_geomean)[0]
+        row["ITL P50_pct"] = compare_two_datasets(
+            cd, pd_, itl_p50_cfg, conc_for_geomean
+        )[0]
+        ttft = _compare_ttft(cd, pd_, conc_for_geomean)
+        row["ttft_heatmap"] = {
+            "pct": ttft["TTFT P95"]["pct"],
+            "status": ttft["status"],
+            "detail": ttft["detail"],
+        }
         total_pct, total_better, _, _, total_similar = compare_two_datasets(
             cd, pd_, total_tput_cfg, conc_for_geomean
         )
@@ -1505,24 +1696,32 @@ def _hm_cell(
     similar=None,
     marker=False,
     tooltip=None,
+    review=False,
 ):
     """Return styled heatmap cell HTML for a % delta."""
     if pct is None:
-        return '<span class="hm-cell hm-neutral">N/A</span>'
-    norm = pct if higher_is_better else -pct
-    sign = "+" if pct > 0 else ""
-    label = f"{sign}{pct:.1f} %"
-    if similar is None:
-        similar = abs(norm) <= NEUTRAL_THRESHOLD_PCT
-    if similar:
-        cls = "hm-similar"
-    elif norm > NEUTRAL_THRESHOLD_PCT:
-        cls = "hm-improve-strong"
-    elif norm < -NEUTRAL_THRESHOLD_PCT:
-        cls = "hm-regress-strong"
+        label = "N/A"
+        cls = "hm-similar" if review else "hm-neutral"
     else:
-        cls = "hm-similar"
-    if marker:
+        norm = pct if higher_is_better else -pct
+        sign = "+" if pct > 0 else ""
+        label = f"{sign}{pct:.1f} %"
+        if similar is None:
+            similar = abs(norm) <= NEUTRAL_THRESHOLD_PCT
+        if review or similar:
+            cls = "hm-similar"
+        elif norm > NEUTRAL_THRESHOLD_PCT:
+            cls = "hm-improve-strong"
+        elif norm < -NEUTRAL_THRESHOLD_PCT:
+            cls = "hm-regress-strong"
+        else:
+            cls = "hm-similar"
+    if review:
+        label += (
+            '<span style="display:block;font-size:0.72rem;font-weight:700">'
+            "Review</span>"
+        )
+    if marker and pct is not None:
         label += (
             '<span class="hm-p50-flag" '
             'style="color:#dc2626;font-weight:700;margin-left:0.2rem">⚠</span>'
@@ -3815,9 +4014,10 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
         '<div style="font-size:0.8rem;color:#6b7280">'
         '<span class="hm-cell hm-improve-strong" style="font-size:0.75rem">■ Improvement</span> &nbsp; '
         '<span class="hm-cell hm-similar" style="font-size:0.75rem">■ Similar (within threshold)</span> &nbsp; '
+        '<span class="hm-cell hm-similar" style="font-size:0.75rem">■ TTFT Review</span> &nbsp; '
         '<span class="hm-cell hm-regress-strong" style="font-size:0.75rem">■ Regression</span> &nbsp; '
         '<span style="font-size:0.75rem;color:#dc2626;font-weight:700">⚠</span> '
-        '<span style="font-size:0.75rem">= corresponding P50 regressed &gt;5 %</span>'
+        '<span style="font-size:0.75rem">= ITL P50 regressed &gt;5 %</span>'
         "</div></div>",
         unsafe_allow_html=True,
     )
@@ -3827,11 +4027,13 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
         f"P50 metrics: ±{P50_THRESHOLD_PCT:.0f} % · P95 metrics: ±{P95_THRESHOLD_PCT:.0f} %."
     )
 
+    st.caption(TTFT_COLOR_CRITERIA)
+
     heatmap_cols = [
         ("Throughput", True, "Mean Output Throughput (tok/s)"),
-        ("Total Throughput", True, "Total Throughput (Geometric Mean)"),
+        ("Total Throughput", True, "Total Throughput (tok/s)"),
         ("E2E Latency", False, "Median E2E Latency (s)"),
-        ("TTFT P95", False, "P95 TTFT (ms)"),
+        ("TTFT P95", False, "TTFT P95 Δ (%)"),
         ("ITL P95", False, "P95 ITL (ms)"),
     ]
 
@@ -3893,21 +4095,34 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
 
         conc_for_geomean = {c for c in common_conc if c > 1}
 
-        # Summary table (matches compare versions section format)
+        ttft = _compare_ttft(df_v1, df_v2, conc_for_geomean)
+
         summary_rows = []
         for mname, mcfg in _hm_dialog_metrics.items():
-            pct, better, _, _, similar = compare_two_datasets(
-                df_v1,
-                df_v2,
-                mcfg,
-                conc_for_geomean,
-            )
-            if pct is not None:
-                sign = "+" if pct > 0 else ""
-                status = "🟡" if similar else ("🟢" if better else "🔴")
-                cell_text = f"{status} {ov_current} ({sign}{pct:.1f}%)"
+            if mname == "TTFT P95":
+                cell_text = _format_ttft_p95_summary(ttft, ov_current)
             else:
-                cell_text = "N/A"
+                if mname == "TTFT P50":
+                    metric = ttft["TTFT P50"]
+                    pct = metric["pct"]
+                    is_improvement = ttft["status"] == "improvement"
+                    status = "🟢" if is_improvement else "🟡"
+                    suffix = (
+                        " · Review"
+                        if metric["direction"] and not is_improvement
+                        else ""
+                    )
+                else:
+                    pct, better, _, _, similar = compare_two_datasets(
+                        df_v1, df_v2, mcfg, conc_for_geomean
+                    )
+                    status = "🟡" if similar else ("🟢" if better else "🔴")
+                    suffix = ""
+                if pct is not None:
+                    sign = "+" if pct > 0 else ""
+                    cell_text = f"{status} {ov_current} ({sign}{pct:.1f}%){suffix}"
+                else:
+                    cell_text = f"N/A{suffix}"
             summary_rows.append(
                 {"Metric": mname, f"{ov_current} vs {ov_previous}": cell_text}
             )
@@ -3928,6 +4143,8 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
                 ),
             },
         )
+
+        st.caption(ttft["detail"])
 
         # Metric buttons + per-metric line charts (same pattern as compare versions)
         st.markdown(
@@ -3958,19 +4175,25 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
                 f"**{_accel_display(accel)}** &nbsp;|&nbsp; ISL/OSL: **{profile_display}**"
             )
 
-            v1_vals, v2_vals = [], []
-            for c in common_conc:
-                g1 = df_v1[df_v1["intended concurrency"] == c][col_name]
-                g2 = df_v2[df_v2["intended concurrency"] == c][col_name]
-                v1_vals.append(float(g1.mean()) if len(g1) > 0 else None)
-                v2_vals.append(float(g2.mean()) if len(g2) > 0 else None)
+            is_ttft = selected_metric in ("TTFT P50", "TTFT P95")
+            if is_ttft:
+                pairs = ttft[selected_metric]["pairs"]
+                if pairs.empty:
+                    st.info("No matched TTFT readings at concurrency levels above 1.")
+                    return
+                x_vals = [int(c) for c in pairs.index]
+                v1_vals = (pairs["current"] / 1000).tolist()
+                v2_vals = (pairs["previous"] / 1000).tolist()
+            else:
+                x_vals = [int(c) for c in common_conc]
+                v1_vals, v2_vals = [], []
+                for c in common_conc:
+                    g1 = df_v1[df_v1["intended concurrency"] == c][col_name]
+                    g2 = df_v2[df_v2["intended concurrency"] == c][col_name]
+                    v1_vals.append(float(g1.mean()) if len(g1) > 0 else None)
+                    v2_vals.append(float(g2.mean()) if len(g2) > 0 else None)
 
-            # Convert TTFT P50/P95 from ms to seconds
-            if col_name in ("ttft_median", "ttft_p95"):
-                v1_vals = [v / 1000 if v is not None else None for v in v1_vals]
-                v2_vals = [v / 1000 if v is not None else None for v in v2_vals]
-
-            x_vals = [int(c) for c in common_conc]
+            value_hover = "Value: %{y:,.2f}" + (" s" if is_ttft else "")
             fig = go.Figure()
             fig.add_trace(
                 go.Scatter(
@@ -3983,7 +4206,7 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
                     hovertemplate=(
                         f"<b>{short_name}</b> — {ov_current}<br>"
                         "Concurrency: %{x}<br>"
-                        "Value: %{y:,.2f}<extra></extra>"
+                        f"{value_hover}<extra></extra>"
                     ),
                 )
             )
@@ -3998,7 +4221,7 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
                     hovertemplate=(
                         f"<b>{short_name}</b> — {ov_previous}<br>"
                         "Concurrency: %{x}<br>"
-                        "Value: %{y:,.2f}<extra></extra>"
+                        f"{value_hover}<extra></extra>"
                     ),
                 )
             )
@@ -4048,11 +4271,18 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
                 f"Warm colors (reds/oranges) = **{ov_current}**, "
                 f"cool colors (blues/greens) = **{ov_previous}**."
             )
-            conc_str = ", ".join(str(int(c)) for c in sorted(conc_for_geomean))
-            st.caption(
-                f"ℹ️ Graph shows all common concurrency levels. "
-                f"Geometric mean uses: {conc_str}."
-            )
+            if is_ttft:
+                conc_str = ", ".join(str(c) for c in x_vals)
+                st.caption(
+                    "TTFT is shown in seconds. The chart and geometric mean use "
+                    f"the same matched concurrency levels: {conc_str}."
+                )
+            else:
+                conc_str = ", ".join(str(int(c)) for c in sorted(conc_for_geomean))
+                st.caption(
+                    f"ℹ️ Graph shows all common concurrency levels. "
+                    f"Geometric mean uses: {conc_str}."
+                )
 
     # ── Sort controls ───────────────────────────────────────────────
     _hm_sort_labels = ["Model", "Profile"] + [
@@ -4090,8 +4320,14 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
             return rows
         mname = label.removesuffix(" Δ")
         higher_is_better = next(h for m, h, _ in heatmap_cols if m == mname)
-        present = [r for r in rows if r.get(f"{mname}_pct") is not None]
-        missing = [r for r in rows if r.get(f"{mname}_pct") is None]
+
+        def metric_pct(row):
+            if mname == "TTFT P95":
+                return row["ttft_heatmap"]["pct"]
+            return row.get(f"{mname}_pct")
+
+        present = [r for r in rows if metric_pct(r) is not None]
+        missing = [r for r in rows if metric_pct(r) is None]
         present.sort(
             key=lambda r: (
                 r["short_name"].lower(),
@@ -4100,7 +4336,7 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
             )
         )
         reverse = (direction == "Best first") == higher_is_better
-        present.sort(key=lambda r: r[f"{mname}_pct"], reverse=reverse)
+        present.sort(key=metric_pct, reverse=reverse)
         return present + missing
 
     # Column widths: Model | Profile | metric columns | compare button
@@ -4207,17 +4443,30 @@ Per-model delta (geometric mean, {_accel_display(parity_accel)}):
                 unsafe_allow_html=True,
             )
             for j, (mname, hib, _) in enumerate(heatmap_cols):
-                pct = r.get(f"{mname}_pct")
-                similar = r.get(f"{mname}_similar")
-                p50_key = {"TTFT P95": "TTFT P50", "ITL P95": "ITL P50"}.get(mname)
-                p50_pct = r.get(f"{p50_key}_pct") if p50_key else None
-                marker = bool(p50_key and p50_regressed(p50_pct))
-                tooltip = None
-                if p50_key and pct is not None and p50_pct is not None:
-                    tooltip = f"{mname}: {pct:+.1f}% · {p50_key}: {p50_pct:+.1f}%"
+                if mname == "TTFT P95":
+                    ttft = r["ttft_heatmap"]
+                    cell = _hm_cell(
+                        ttft["pct"],
+                        hib,
+                        ttft["status"] == "similar",
+                        tooltip=ttft["detail"],
+                        review=ttft["status"] == "review",
+                    )
+                else:
+                    pct = r.get(f"{mname}_pct")
+                    p50_pct = r.get("ITL P50_pct") if mname == "ITL P95" else None
+                    tooltip = None
+                    if pct is not None and p50_pct is not None:
+                        tooltip = f"ITL P95: {pct:+.1f}% · ITL P50: {p50_pct:+.1f}%"
+                    cell = _hm_cell(
+                        pct,
+                        hib,
+                        r.get(f"{mname}_similar"),
+                        marker=p50_regressed(p50_pct),
+                        tooltip=tooltip,
+                    )
                 row_cols[j + 2].markdown(
-                    f'<div style="text-align:center">'
-                    f"{_hm_cell(pct, hib, similar, marker=marker, tooltip=tooltip)}</div>",
+                    f'<div style="text-align:center">{cell}</div>',
                     unsafe_allow_html=True,
                 )
             with row_cols[-1]:
@@ -7603,6 +7852,9 @@ def render_compare_versions_summary_section(df, use_expander=True):
             )
             real_dataset_subtitle += f" &nbsp;|&nbsp; Prefix Caching: **{pc_str}**"
 
+        ttft_metric_name = "TTFT P95 (Geometric Mean)"
+        ttft_percentile_key = "compare_versions_ttft_percentile"
+
         # Display title with GPU and ISL/OSL info + "How are these calculated?" popover
         title_col, popover_col = st.columns([5, 1])
         with title_col:
@@ -7664,11 +7916,13 @@ def render_compare_versions_summary_section(df, use_expander=True):
                 *Example*: If TTFT shows +10%, it means V1's time-to-first-token is 10% higher (slower) than V2's.
 
                 **Status Markers:**
-                Each summary cell is evaluated independently. Green means Version 1 is better, red means it is worse, and yellow means the change is within the metric's similarity threshold.
+                Green means Version 1 is better, red means it is worse, and yellow means the change is within the metric's similarity threshold. In the standard comparison, TTFT P95 uses the joint P50/P95 rules below.
                 Thresholds: P50 metrics ±{P50_THRESHOLD_PCT:.0f}%; P95 metrics ±{P95_THRESHOLD_PCT:.0f}%.
 
                 **Note**: Each accelerator-TP combination is compared independently across all common concurrency levels.
                     """)
+                if not aic_mode:
+                    st.caption(TTFT_COLOR_CRITERIA)
         st.markdown(f"**Comparing:** {version_1_display} vs {version_2_display}")
         st.caption(
             "Each version/model/configuration uses rows from its latest run "
@@ -7813,6 +8067,7 @@ def render_compare_versions_summary_section(df, use_expander=True):
 
         # Build summary table data
         summary_data = []
+        ttft_results = {}
 
         for model, v1_cfg, v2_cfg in comparison_pairs:
             model_short = model.split("/")[-1] if "/" in model else model
@@ -7830,6 +8085,16 @@ def render_compare_versions_summary_section(df, use_expander=True):
             row_data = {"Model": f"{model_short} {parallelism_str}"}
 
             for metric_name, metric_config in metrics_config.items():
+                if metric_name == ttft_metric_name:
+                    ttft = _compare_ttft(
+                        v1_model_data, v2_model_data, selected_conc_set
+                    )
+                    ttft_results[(model, v1_cfg, v2_cfg)] = ttft
+                    row_data[metric_name] = _format_ttft_p95_summary(
+                        ttft, version_1_display
+                    )
+                    continue
+
                 pct_diff, v1_better, v1_peak, v2_peak, is_similar = (
                     get_comparison_result(
                         v1_model_data, v2_model_data, metric_config, selected_conc_set
@@ -7871,10 +8136,18 @@ def render_compare_versions_summary_section(df, use_expander=True):
                 agg = mcfg["aggregation"]
                 _ = mcfg["higher_is_better"]
 
-                # Clean title: strip aggregation suffix, add "vs Concurrency"
-                display_title = metric_name.replace(" (Geometric Mean)", "").replace(
-                    " (Peak)", ""
-                )
+                ttft_view = None
+                if metric_name == ttft_metric_name:
+                    percentile = st.radio(
+                        "TTFT percentile",
+                        ("P95", "P50"),
+                        horizontal=True,
+                        key=ttft_percentile_key,
+                    )
+                    ttft_view = f"TTFT {percentile}"
+                display_title = ttft_view or metric_name.replace(
+                    " (Geometric Mean)", ""
+                ).replace(" (Peak)", "")
                 st.markdown(f"#### {display_title} vs Concurrency")
                 st.markdown(
                     f"**{version_1_display}** vs **{version_2_display}** &nbsp;|&nbsp; "
@@ -7922,10 +8195,9 @@ def render_compare_versions_summary_section(df, use_expander=True):
 
                 # Collect per-concurrency data for all comparison pairs
                 per_model = []
+                ttft_reviews = []
                 for m, v1_cfg, v2_cfg in comparison_pairs:
                     m_short = m.split("/")[-1] if "/" in m else m
-                    d1 = _slice_by_config(df_v1, m, v1_cfg)
-                    d2 = _slice_by_config(df_v2, m, v2_cfg)
                     l1 = _config_label(v1_cfg)
                     l2 = _config_label(v2_cfg)
                     if l1 == l2:
@@ -7933,6 +8205,24 @@ def render_compare_versions_summary_section(df, use_expander=True):
                     else:
                         lbl = f"{m_short} ({l1} → {l2})"
 
+                    if ttft_view is not None:
+                        ttft = ttft_results[(m, v1_cfg, v2_cfg)]
+                        if ttft["status"] == "review":
+                            ttft_reviews.append((lbl, ttft["review_reason"]))
+                        pairs = ttft[ttft_view]["pairs"]
+                        if not pairs.empty:
+                            per_model.append(
+                                {
+                                    "label": lbl,
+                                    "conc": pairs.index.tolist(),
+                                    "v1": pairs["current"].tolist(),
+                                    "v2": pairs["previous"].tolist(),
+                                }
+                            )
+                        continue
+
+                    d1 = _slice_by_config(df_v1, m, v1_cfg)
+                    d2 = _slice_by_config(df_v2, m, v2_cfg)
                     c1 = set(d1["intended concurrency"].dropna().unique())
                     c2 = set(d2["intended concurrency"].dropna().unique())
                     cc = c1.intersection(c2)
@@ -7964,8 +8254,32 @@ def render_compare_versions_summary_section(df, use_expander=True):
                         }
                     )
 
+                if ttft_view is not None:
+                    st.caption(TTFT_COLOR_CRITERIA)
+                    concurrency_note = (
+                        "Concurrency 1 is selected and counts when both versions have valid data."
+                        if 1 in selected_conc_set
+                        else "Concurrency 1 is excluded from this comparison."
+                    )
+                    st.caption(
+                        "Matched concurrency levels are selected levels with valid TTFT "
+                        "values for both versions at that percentile. "
+                        f"{concurrency_note}"
+                    )
+
+                # Reserve space for the graph above the review reasons.
+                chart = st.container() if ttft_view is not None else st
+                if ttft_reviews:
+                    st.markdown("**Why these comparisons are marked Review**")
+                    st.markdown(
+                        "\n".join(
+                            f"- **{label}** · {reason}"
+                            for label, reason in ttft_reviews
+                        )
+                    )
+
                 if not per_model:
-                    st.warning("No data available for this metric.")
+                    chart.warning("No data available for this metric.")
                     return
 
                 # Convert TTFT from ms → seconds
@@ -8052,7 +8366,7 @@ def render_compare_versions_summary_section(df, use_expander=True):
                         ),
                     },
                 )
-                st.plotly_chart(
+                chart.plotly_chart(
                     fig,
                     use_container_width=True,
                     key=f"dlg_line_{metric_name}",
@@ -8066,7 +8380,12 @@ def render_compare_versions_summary_section(df, use_expander=True):
                     f"cool colors (blues/greens) = **{version_2_display}**."
                 )
 
-                if agg == "geom_mean":
+                if ttft_view is not None:
+                    st.caption(
+                        f"The chart plots the matched {ttft_view} concurrency levels "
+                        "and values used in its geometric mean."
+                    )
+                elif agg == "geom_mean":
                     conc_str = ", ".join(str(int(c)) for c in sorted(selected_conc_set))
                     st.caption(
                         f"ℹ️ Graph shows all common concurrency levels. "
@@ -8086,8 +8405,10 @@ def render_compare_versions_summary_section(df, use_expander=True):
             btn_cols = st.columns(len(btn_metrics))
             for i, m_name in enumerate(btn_metrics):
                 with btn_cols[i]:
-                    short = m_name.replace(" (Geometric Mean)", "").replace(
-                        "Throughput", "Throughput"
+                    short = (
+                        "TTFT"
+                        if m_name == ttft_metric_name
+                        else m_name.replace(" (Geometric Mean)", "")
                     )
                     if st.button(
                         f"📊 {short}",
@@ -8096,6 +8417,8 @@ def render_compare_versions_summary_section(df, use_expander=True):
                         type="primary",
                     ):
                         st.session_state[expanded_key] = True
+                        if m_name == ttft_metric_name:
+                            st.session_state.pop(ttft_percentile_key, None)
                         _show_metric_dialog(m_name)
 
             st.markdown("")
@@ -8129,7 +8452,7 @@ def render_compare_versions_summary_section(df, use_expander=True):
                 ),
                 "TTFT P95 (Geometric Mean)": st.column_config.TextColumn(
                     "TTFT P95 (Geometric Mean)",
-                    help="Geometric mean of Time-to-First-Token (P95) across all concurrency levels",
+                    help="TTFT P95 geometric mean delta across selected matched levels. The color uses both P50 and P95. Open the TTFT dialog for the criteria and review reasons.",
                 ),
                 "ITL P95 (Geometric Mean)": st.column_config.TextColumn(
                     "ITL P95 (Geometric Mean)",
@@ -8177,6 +8500,12 @@ def render_compare_versions_summary_section(df, use_expander=True):
                 f"🔴 {version_1_display} performs worse than {version_2_display} | "
                 f"🟡 Similar Performance (within threshold: P50 ±{P50_THRESHOLD_PCT:.0f}%, P95 ±{P95_THRESHOLD_PCT:.0f}%)"
             )
+
+            if ttft_results:
+                st.caption(
+                    "For TTFT, 🟡 Review marks a change that falls short of the combined "
+                    "P50/P95 criteria. Open the TTFT dialog for details."
+                )
 
             # Show only source rows represented by the model/config pairs in the
             # comparison table, using the same latest-run slices as its metrics.
