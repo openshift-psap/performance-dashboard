@@ -80,8 +80,10 @@ def test_pareto_preserves_selections_and_plots_the_latest_run(
         assert chart["data"][0]["name"] == f"{VARIANT} | MI355X (TP=1)"
         assert chart["data"][0]["y"] == [60, 120]
         assert chart["data"][0]["text"] == ["1", "2"]
-        assert chart["layout"]["title"]["text"] == "gpt-oss-120b | ISL/OSL: 512/2048"
-        assert not chart["layout"].get("annotations")
+        assert chart["layout"]["title"]["text"] == "Output Token Throughput per GPU"
+        assert chart["layout"]["annotations"][0]["text"] == (
+            "Numbers on points = number of concurrent requests."
+        )
 
     models = "pareto_model_select"
     app.multiselect(key=models).set_value([MODEL, OTHER_MODEL]).run()
