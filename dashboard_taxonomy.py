@@ -103,7 +103,8 @@ def uses_legacy_methodology(version):
     """Return whether a RHAIIS/vLLM release predates the methodology change."""
     release, _ = split_legacy_version(version)
     match = re.search(
-        r"(?P<prefix>RHAIIS|vLLM)-?(?P<release>\d+(?:\.\d+)+)",
+        r"(?P<prefix>RHAIIS|vLLM)-?(?P<release>\d+(?:\.\d+)+)"
+        r"(?:-(?P<prerelease>EA\d*|RC\d+)(?=-|$))?",
         str(release),
         re.IGNORECASE,
     )
@@ -112,10 +113,11 @@ def uses_legacy_methodology(version):
 
     release_parts = tuple(int(part) for part in match.group("release").split("."))
     release_parts += (0,) * (3 - len(release_parts))
-    threshold = (
-        (3, 6, 0) if match.group("prefix").casefold() == "rhaiis" else (0, 26, 0)
-    )
-    return release_parts < threshold
+    if match.group("prefix").casefold() == "rhaiis":
+        return release_parts < (3, 5, 0) or (
+            release_parts == (3, 5, 0) and match.group("prerelease") is not None
+        )
+    return release_parts < (0, 26, 0)
 
 
 def normalize_taxonomy_columns(df):
