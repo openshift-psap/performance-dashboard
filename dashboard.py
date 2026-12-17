@@ -5856,7 +5856,8 @@ def _render_pareto_plots(points, use_expander):
                 if key in st.session_state
             }
 
-        model_col, version_col, profile_col, hw_col, metric_col = st.columns(5)
+        with st.container(key="pareto_filters"):
+            model_col, version_col, profile_col, hw_col, metric_col = st.columns(5)
         with model_col:
             models = sorted(points["model"].unique())
             preferred_model = "openai/gpt-oss-120b"

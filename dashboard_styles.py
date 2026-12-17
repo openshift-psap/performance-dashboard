@@ -639,6 +639,14 @@ def get_app_css():
         }
     }
 
+    .st-key-pareto_filters [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        flex: 1 1 min(100%, 8rem);
+        min-width: 0;
+    }
+    .st-key-pareto_filters [data-testid="stColumn"]:has(.st-key-benchmark_guides) {
+        flex-basis: min(100%, 21rem);
+    }
+
     [class*="st-key-vllm_parity_rows_"] {
         overflow-x: auto;
     }
