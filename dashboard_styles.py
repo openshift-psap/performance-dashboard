@@ -618,24 +618,76 @@ def get_app_css():
         border-top: 1px solid #fca5a540;
     }
 
-    .vllm-parity-table {
-        width: 100%;
-        border-collapse: collapse;
-        margin-top: 0.5rem;
-        font-size: 0.82rem;
+    .st-key-benchmark_guides {
+        container-type: inline-size;
+        gap: 0.4rem;
     }
-    .vllm-parity-table th {
+    .st-key-benchmark_guides > [data-testid="stElementContainer"] {
+        flex: 0 0 auto;
+        max-width: 100%;
+    }
+    .st-key-benchmark_guides [data-testid="stPopoverButton"] {
+        padding-inline: 0.45rem;
+    }
+    .st-key-benchmark_guides [data-testid="stPopoverButton"] p {
+        overflow-wrap: normal;
+        word-break: normal;
+    }
+    @container (max-width: 11rem) {
+        .st-key-benchmark_guides [data-testid="stPopoverButton"] > div:has(> svg) {
+            display: none;
+        }
+    }
+
+    .st-key-pareto_filters [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        flex: 1 1 min(100%, 8rem);
+        min-width: 0;
+    }
+    .st-key-pareto_filters [data-testid="stColumn"]:has(.st-key-benchmark_guides) {
+        flex-basis: min(100%, 21rem);
+    }
+
+    [class*="st-key-vllm_parity_rows_"] {
+        overflow-x: auto;
+    }
+    [class*="st-key-vllm_parity_rows_"] [data-testid="stHorizontalBlock"] {
+        min-width: 42rem;
+        flex-wrap: nowrap;
+        border-bottom: 1px solid rgba(0, 0, 0, 0.12);
+    }
+    [class*="st-key-vllm_parity_rows_"] [data-testid="stColumn"] {
+        min-width: 0;
+    }
+    [class*="st-key-vllm_parity_rows_"] [data-testid="stMarkdownContainer"] {
+        margin-bottom: 0;
+    }
+    /* Streamlit can size the widget container to the button instead of the column. */
+    [class*="st-key-vllm_parity_rows_"]
+        [data-testid="stElementContainer"]:has(> [data-testid="stButton"]) {
+        margin-inline: auto;
+    }
+    [class*="st-key-vllm_parity_rows_"] [data-testid="stButton"] {
+        display: flex;
+        justify-content: center;
+    }
+    .vllm-parity-row {
+        display: grid;
+        grid-template-columns: minmax(0, 2.5fr) minmax(0, 0.6fr)
+            minmax(0, 3fr) repeat(3, minmax(0, 1.4fr));
+        align-items: center;
+        gap: 0.5rem;
         padding: 0.4rem 0.6rem;
-        border-bottom: 2px solid #d1d5db;
-        font-weight: 600;
-        white-space: nowrap;
+        font-size: 0.82rem;
+        overflow-wrap: anywhere;
     }
-    .vllm-parity-table td {
-        padding: 0.35rem 0.6rem;
-        border-bottom: 1px solid #e5e7eb;
-        white-space: nowrap;
+    .vllm-parity-row > :nth-child(2) { text-align: center; }
+    .vllm-parity-row > :nth-child(n+4) { text-align: right; }
+    .vllm-parity-header, .vllm-parity-graphs-label { font-weight: 600; }
+    .vllm-parity-graphs-label {
+        padding: 0.4rem 0;
+        font-size: 0.82rem;
+        text-align: center;
     }
-    .vllm-parity-table tbody tr:hover { background: rgba(0,0,0,0.03); }
 
     /* Regression heatmap */
     .heatmap-table {

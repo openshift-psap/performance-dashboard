@@ -175,7 +175,12 @@ def test_nvidia_url_alias_resolves_to_available_nvidia_accelerators():
 def test_methodology_release_thresholds():
     assert uses_legacy_methodology("vLLM-0.24.0")
     assert uses_legacy_methodology("AIC-0.10.0-vLLM-0.24.0-pcon")
-    assert uses_legacy_methodology("RHAIIS-3.5-GA")
+    assert uses_legacy_methodology("RHAIIS-3.4-GA")
+    assert uses_legacy_methodology("RHAIIS-3.5-EA1")
+    assert uses_legacy_methodology("RHAIIS-3.5-EA2-pcon")
+    assert uses_legacy_methodology("RHAIIS-3.5.0-RC1")
+    assert not uses_legacy_methodology("RHAIIS-3.5-GA")
+    assert not uses_legacy_methodology("RHAIIS-3.5-GA-FIBF16")
     assert not uses_legacy_methodology("vLLM-0.26.0")
     assert not uses_legacy_methodology("vLLM-0.28.0")
     assert not uses_legacy_methodology("RHAIIS-3.6-GA")
