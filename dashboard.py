@@ -564,8 +564,7 @@ PROFILE_DETAILS = {
         "prompt_tokens": "8000 (stdev=8500, min=50, max=30000)",
         "output_tokens": "800 (stdev=1500, min=20, max=8000)",
         "description": (
-            "Simulates realistic chat patterns with large prompts and smaller "
-            "outputs. Samples 450 seconds of traffic."
+            "Simulates realistic chat patterns with large prompts and smaller outputs."
         ),
     },
     "128/128": {
@@ -675,6 +674,77 @@ def _render_profile_guide():
 def _render_profile_guide_popover():
     with st.popover("ℹ️ Profile guide"):
         _render_profile_guide()
+
+
+def _render_testing_methodology():
+    """Explain the benchmark process and how the dashboard summarizes it."""
+    with st.popover("Testing methodology"):
+        st.markdown(
+            """
+**Standard Forge benchmark**
+
+- **GuideLLM v0.8.1** uses the `concurrent` profile. Each point targets a fixed
+  number of parallel request streams.
+- **275 seconds per concurrency level** (`max_duration`), including a
+  **35-second ramp-up** (`rampup_duration`) that staggers the initial requests.
+- **Warmup** is set to 0 seconds for standard workloads. The custom preset
+  defaults to 75 seconds at concurrency 200 when a warmup pass is enabled.
+
+**Workload example.** The balanced 1000/1000 profile runs at concurrency
+1, 50, 100, 200, and 300. Other profiles use their own concurrency levels and
+token distributions. Multi-turn tests also set turn counts and shared prefixes.
+See the [Profile guide](#methodology-profile-guide) for the reference workloads.
+"""
+        )
+        st.markdown(
+            "**Run the balanced profile with GuideLLM v0.8.1.** Set "
+            "`ENDPOINT_URL` to your server’s OpenAI-compatible endpoint and "
+            "`MODEL_ID` to the name it serves."
+        )
+        st.code(
+            r"""ENDPOINT_URL="http://localhost:8000/v1"
+MODEL_ID="your-served-model-id"
+
+guidellm run \
+  --backend="kind=openai_http,target=${ENDPOINT_URL},model=${MODEL_ID}" \
+  --data=kind=synthetic_text,prompt_tokens=1000,output_tokens=1000 \
+  --profile=kind=concurrent,warmup=0,rampup_duration=35 \
+  --override profile.streams 1,50,100,200,300 \
+  --constraint=kind=max_duration,seconds=275 \
+  --output=kind=json,path=benchmark-results.json
+""",
+            language="bash",
+            wrap_lines=True,
+        )
+        st.markdown(
+            """
+Older recipes used a 450-second limit per concurrency level. GuideLLM versions
+and timing can vary for historical and custom runs.
+[GuideLLM v0.8.1 benchmark options](https://vllm-project.github.io/guidellm/0.8.1/getting-started/benchmark/).
+
+**What we measure.** Output throughput is generated tokens per second. Total
+throughput includes input and output tokens. TTFT measures time to the first
+token, ITL measures time between tokens, and end-to-end latency measures time
+to complete a request. P50 is the median. P95 is the value at or below which 95%
+of observations fall. Latency units appear in the chart or table labels.
+
+**How the dashboard summarizes results.** Performance Plots show metrics at
+each concurrency. Pareto Tradeoff compares throughput and latency at those
+operating points. Overview uses geometric means across shared concurrency
+levels above 1 when comparing matching benchmark configurations.
+"""
+        )
+        st.markdown(
+            '<span id="methodology-profile-guide"></span>', unsafe_allow_html=True
+        )
+        st.markdown("#### Profile guide")
+        _render_profile_guide()
+
+
+def _render_benchmark_guides():
+    with st.container(key="benchmark_guides", horizontal=True, gap="small"):
+        _render_profile_guide_popover()
+        _render_testing_methodology()
 
 
 def _display_profile(profile, custom_isl_osl=""):
@@ -2704,6 +2774,7 @@ def render_overview_section(df):
     available_pairs = _available_overview_pairs(df)
     if not available_pairs:
         st.header("Overview")
+        _render_testing_methodology()
         st.warning("No release pair data available.")
         return
 
@@ -2720,6 +2791,8 @@ def render_overview_section(df):
             key="overview_release_pair",
             label_visibility="collapsed",
         )
+    _render_testing_methodology()
+
     # Overview can rerun without the page's URL synchronization.
     if (
         st.query_params.get("section") != "overview"
@@ -2950,11 +3023,10 @@ Changes within ±{NEUTRAL_THRESHOLD_PCT:.0f} % are not counted as losses.<br><br
                 return "🟢"
             return "🟡" if similar else "🔴"
 
-        def _vllm_metric_cell(pct, better, similar):
+        def _vllm_metric_label(pct, better, similar):
             if pct is None:
-                return '<td style="text-align:right;opacity:0.4">—</td>'
-            icon = _vllm_indicator(pct, better, similar)
-            return f'<td style="text-align:right">{icon} {pct:+.1f} %</td>'
+                return "—"
+            return f"{_vllm_indicator(pct, better, similar)} {pct:+.1f} %"
 
         _vllm_dialog_metrics = {
             "Output Throughput": {
@@ -3023,6 +3095,7 @@ Changes within ±{NEUTRAL_THRESHOLD_PCT:.0f} % are not counted as losses.<br><br
                     {"Metric": mname, f"{ov_current} vs {ov_upstream}": cell_text}
                 )
 
+            st.markdown(f"#### {short_name} (TP {r['tp']})")
             st.markdown(
                 f"**Comparing:** {ov_current} vs {ov_upstream} &nbsp;|&nbsp; "
                 f"**{_accel_display(r['accelerator'])}** &nbsp;|&nbsp; ISL/OSL: **{profile_display}**"
@@ -3209,23 +3282,6 @@ Changes within ±{NEUTRAL_THRESHOLD_PCT:.0f} % are not counted as losses.<br><br
                 reverse=True,
             )
 
-            vllm_table_rows = ""
-            behind_rows = []
-            for idx, r in enumerate(sorted_vllm):
-                is_behind = not r.get("better") and not r.get("similar")
-                vllm_table_rows += (
-                    f"<tr>"
-                    f'<td style="text-align:left"><b>{r["short_name"]}</b></td>'
-                    f'<td style="text-align:center">{r["tp"]}</td>'
-                    f'<td style="text-align:left">{r["profile"]}</td>'
-                    f"{_vllm_metric_cell(r['pct'], r.get('better'), r.get('similar'))}"
-                    f"{_vllm_metric_cell(r.get('ttft_pct'), r.get('ttft_better'), r.get('ttft_similar'))}"
-                    f"{_vllm_metric_cell(r.get('itl_pct'), r.get('itl_better'), r.get('itl_similar'))}"
-                    f"</tr>"
-                )
-                if is_behind:
-                    behind_rows.append((idx, r))
-
             with st.container():
                 st.markdown(
                     f'<div class="vllm-merge-marker vllm-merge-{hue}"></div>',
@@ -3282,41 +3338,66 @@ Changes within ±{NEUTRAL_THRESHOLD_PCT:.0f} % are not counted as losses.<br><br
                     f"TTFT/ITL P95 ±{P95_THRESHOLD_PCT:.0f} %)",
                     expanded=False,
                 ):
-                    st.markdown(
-                        f"""<div class="overview-card-detail">
-Per-model delta (geometric mean, {_accel_display(parity_accel)}):
-<table class="vllm-parity-table">
-<thead><tr>
-    <th style="text-align:left">Model</th>
-    <th style="text-align:center">TP</th>
-    <th style="text-align:left">Profile</th>
-    <th style="text-align:right">Throughput Δ (±{P50_THRESHOLD_PCT:.0f} %)</th>
-    <th style="text-align:right">TTFT P95 Δ (±{P95_THRESHOLD_PCT:.0f} %)</th>
-    <th style="text-align:right">ITL P95 Δ (±{P95_THRESHOLD_PCT:.0f} %)</th>
-</tr></thead>
-<tbody>{vllm_table_rows}</tbody>
-</table>
-<br>
-🟢 Ahead (beyond threshold) · 🟡 At Parity (throughput ±{P50_THRESHOLD_PCT:.0f} %, TTFT/ITL P95 ±{P95_THRESHOLD_PCT:.0f} %) · 🔴 Behind (beyond threshold)<br>
-<i>For latency metrics (TTFT/ITL), lower is better — a negative Δ means RHAIIS is faster.</i>
-</div>""",
-                        unsafe_allow_html=True,
+                    st.caption(
+                        f"Per-model delta (geometric mean, {_accel_display(parity_accel)})"
                     )
-
-                    if behind_rows:
-                        st.caption(
-                            f"Compare {_accel_display(parity_accel)} models behind parity:"
+                    with st.container(key=f"vllm_parity_rows_{parity_accel}", gap=None):
+                        headers, actions = st.columns((12, 1), gap=None)
+                        headers.markdown(
+                            '<div class="vllm-parity-row vllm-parity-header">'
+                            "<span>Model</span><span>TP</span><span>Profile</span>"
+                            "<span>Throughput Δ</span><span>TTFT P95 Δ</span>"
+                            "<span>ITL P95 Δ</span></div>",
+                            unsafe_allow_html=True,
                         )
-                        cols = st.columns(len(behind_rows) + max(len(behind_rows), 2))
-                        accelerator_key = parity_accel.lower().replace(" ", "_")
-                        for i, (idx, r) in enumerate(behind_rows):
-                            with cols[i]:
-                                if st.button(
-                                    f"📊 {r['short_name']}",
-                                    key=f"vllm_cmp_{accelerator_key}_{idx}",
-                                    help=f"{r['short_name']} (TP{r['tp']}) {r['profile']}",
-                                ):
-                                    _show_vllm_compare_dialog(r)
+                        actions.markdown(
+                            '<div class="vllm-parity-graphs-label">Graphs</div>',
+                            unsafe_allow_html=True,
+                        )
+
+                        for idx, r in enumerate(sorted_vllm):
+                            row, action = st.columns(
+                                (12, 1), gap=None, vertical_alignment="center"
+                            )
+                            model_name = html.escape(r["short_name"])
+                            profile = html.escape(r["profile"])
+                            tp = html.escape(str(r["tp"]))
+                            throughput = _vllm_metric_label(
+                                r["pct"], r["better"], r["similar"]
+                            )
+                            ttft = _vllm_metric_label(
+                                r.get("ttft_pct"),
+                                r.get("ttft_better"),
+                                r.get("ttft_similar"),
+                            )
+                            itl = _vllm_metric_label(
+                                r.get("itl_pct"),
+                                r.get("itl_better"),
+                                r.get("itl_similar"),
+                            )
+                            row.markdown(
+                                '<div class="vllm-parity-row">'
+                                f"<strong>{model_name}</strong>"
+                                f"<span>{tp}</span><span>{profile}</span>"
+                                f"<span>{throughput}</span><span>{ttft}</span>"
+                                f"<span>{itl}</span></div>",
+                                unsafe_allow_html=True,
+                            )
+                            if action.button(
+                                "📊",
+                                key=f"vllm_cmp_{parity_accel}_{idx}",
+                                help=f"View graphs for {r['short_name']} (TP {r['tp']}) · {r['profile']}",
+                            ):
+                                st.session_state._vllm_dlg_selected_metric = (
+                                    "Output Throughput"
+                                )
+                                _show_vllm_compare_dialog(r)
+
+                    st.caption(
+                        f"🟢 Ahead · 🟡 At parity (throughput ±{P50_THRESHOLD_PCT:.0f}%, "
+                        f"TTFT/ITL P95 ±{P95_THRESHOLD_PCT:.0f}%) · 🔴 Behind. "
+                        "A negative latency delta means RHAIIS is faster."
+                    )
 
         st.markdown("---")
 
@@ -4597,6 +4678,8 @@ def render_performance_plots_section(filtered_df, per_turn_df=None, use_expander
     with ctx:
         if not use_expander:
             st.subheader("📊 Performance Plots")
+        else:
+            _render_benchmark_guides()
         st.markdown(
             "💡 **Tip:** Click on the full screen view (⛶) of any graph to get a detailed view."
         )
@@ -5235,6 +5318,7 @@ def _render_pareto_plots(points, use_expander):
         if not use_expander:
             st.subheader("🔄 Pareto Tradeoff Analysis")
         if points.empty:
+            _render_benchmark_guides()
             st.warning("No benchmark results are available for Pareto analysis.")
             return
 
@@ -5250,7 +5334,8 @@ def _render_pareto_plots(points, use_expander):
                 if key in st.session_state
             }
 
-        model_col, version_col, profile_col, hw_col, metric_col = st.columns(5)
+        with st.container(key="pareto_filters"):
+            model_col, version_col, profile_col, hw_col, metric_col = st.columns(5)
         with model_col:
             models = sorted(points["model"].unique())
             preferred_model = "openai/gpt-oss-120b"
@@ -5282,7 +5367,7 @@ def _render_pareto_plots(points, use_expander):
                 format_func=_profile_option_label,
                 help="ISL = Input Sequence Length (prompt tokens), OSL = Output Sequence Length (output tokens)",
             )
-            _render_profile_guide_popover()
+            _render_benchmark_guides()
         points = points[points["isl_osl"].eq(selected_profile)]
 
         with hw_col:
@@ -12606,7 +12691,10 @@ def main():
                 if profiles
                 else None
             )
-            _render_profile_guide_popover()
+            if _active == "📊 Performance Plots":
+                _render_benchmark_guides()
+            else:
+                _render_profile_guide_popover()
 
             selected_profiles = (
                 [selected_profile] if selected_profile is not None else []
