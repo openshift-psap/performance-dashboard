@@ -27,6 +27,17 @@ from dashboard_taxonomy import (
     add_trace_metadata,
     deterministic_color_map,
 )
+from data_store import (
+    MAX_CACHED_DATASETS,
+    get_dataset_version_token,
+    load_raw_dataset,
+)
+from data_store import (
+    get_s3_client as _ds_get_s3_client,
+)
+from data_store import (
+    read_csv_from_s3 as _ds_read_csv_from_s3,
+)
 
 if "plotly_white_light" not in pio.templates:
     pio.templates["plotly_white_light"] = pio.templates["plotly_white"]
@@ -462,22 +473,12 @@ OMNI_NAV_GROUPS = [
 
 
 def _s3_client(region: str):
-    """Return an S3 client using the normal AWS credential chain."""
-    import boto3
-    from botocore import UNSIGNED
-    from botocore.config import Config
-
-    if os.environ.get("S3_ANONYMOUS", "").strip().lower() in ("1", "true", "yes"):
-        return boto3.client(
-            "s3", region_name=region, config=Config(signature_version=UNSIGNED)
-        )
-    return boto3.client("s3", region_name=region)
+    """Return an S3 client using the unified data_store credential chain."""
+    return _ds_get_s3_client(region=region)
 
 
 def _read_csv_from_s3(bucket: str, key: str, region: str = "us-east-1") -> pd.DataFrame:
-    client = _s3_client(region)
-    obj = client.get_object(Bucket=bucket, Key=key)
-    return pd.read_csv(obj["Body"], low_memory=False)
+    return _ds_read_csv_from_s3(bucket, key, region)
 
 
 def _normalise(df: pd.DataFrame) -> pd.DataFrame:
@@ -556,22 +557,18 @@ def _normalise(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-@st.cache_data(ttl=300)
+@st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
+def _load_omni_data_cached(file_path: str, version_token: str) -> pd.DataFrame:
+    """Load and normalise the Omni dataset keyed by backend version token."""
+    raw_df, _ = load_raw_dataset("omni", file_path)
+    return _normalise(raw_df)
+
+
 def load_omni_data(file_path: str) -> Optional[pd.DataFrame]:
     """Load the Omni CSV from S3 when configured, otherwise from file_path."""
     try:
-        if S3_BUCKET:
-            try:
-                df = _read_csv_from_s3(S3_BUCKET, S3_KEY_OMNI, S3_REGION)
-                logger.info("Loaded Omni data from s3://%s/%s", S3_BUCKET, S3_KEY_OMNI)
-            except Exception as s3_error:
-                logger.warning(
-                    "S3 load failed (%s); falling back to %s", s3_error, file_path
-                )
-                df = pd.read_csv(file_path, low_memory=False)
-        else:
-            df = pd.read_csv(file_path, low_memory=False)
-        return _normalise(df)
+        _, version_token, _ = get_dataset_version_token("omni", file_path)
+        return _load_omni_data_cached(file_path, version_token)
     except FileNotFoundError:
         st.error(f"Omni data file not found: {file_path}")
         return None

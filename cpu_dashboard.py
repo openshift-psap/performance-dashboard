@@ -6,11 +6,10 @@ models, and configurations.
 """
 
 import contextlib
-import io
 import logging
 import os
 import sys
-from typing import Literal, Optional
+from typing import Literal, Optional, cast
 
 import numpy as np
 import pandas as pd
@@ -18,6 +17,15 @@ import plotly.express as px
 import plotly.graph_objects as go
 import plotly.io as pio
 import streamlit as st
+
+from data_store import (
+    MAX_CACHED_DATASETS,
+    get_dataset_version_token,
+    load_raw_dataset,
+)
+from data_store import (
+    read_csv_from_s3 as _ds_read_csv_from_s3,
+)
 
 # Set global Plotly template if not already set by main dashboard
 if "plotly_white_light" not in pio.templates:
@@ -52,24 +60,7 @@ AWS_SECRET_ACCESS_KEY = os.environ.get("AWS_SECRET_ACCESS_KEY")
 
 def _read_csv_from_s3(bucket: str, key: str, region: str = "us-east-1") -> pd.DataFrame:
     """Read a CSV file from S3 bucket."""
-    try:
-        import boto3
-    except ImportError:
-        raise ImportError(
-            "boto3 is required for S3 access. Install with: pip install boto3"
-        )
-
-    session_kwargs = {"region_name": region}
-    if AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY:
-        session_kwargs["aws_access_key_id"] = AWS_ACCESS_KEY_ID
-        session_kwargs["aws_secret_access_key"] = AWS_SECRET_ACCESS_KEY
-
-    session = boto3.Session(**session_kwargs)
-    s3_client = session.client("s3")
-
-    response = s3_client.get_object(Bucket=bucket, Key=key)
-    csv_content = response["Body"].read().decode("utf-8")
-    return pd.read_csv(io.StringIO(csv_content))
+    return _ds_read_csv_from_s3(bucket, key, region)
 
 
 def _keep_expander_open(expander_key):
@@ -84,12 +75,64 @@ def assign_profile(row):
     return f"{prompt_toks}/{output_toks}"
 
 
+def assign_profile_vectorized(df: pd.DataFrame) -> pd.Series:
+    """Assign profile labels from ISL/OSL columns using vectorized ops."""
+    prompt = pd.to_numeric(df["prompt toks"], errors="coerce").fillna(0).astype(int)
+    output = pd.to_numeric(df["output toks"], errors="coerce").fillna(0).astype(int)
+    return cast(pd.Series, prompt.astype(str) + "/" + output.astype(str))
+
+
 # ---------------------------------------------------------------------------
 # Data Loading
 # ---------------------------------------------------------------------------
 
 
-@st.cache_data(ttl=300)
+@st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
+def _load_cpu_data_cached(file_path: str, version_token: str) -> pd.DataFrame:
+    """Load and preprocess vLLM CPU benchmark data keyed by version token."""
+    raw_df, _ = load_raw_dataset("cpu", file_path)
+    df = raw_df.copy()
+
+    # Strip whitespace from string columns
+    for col in df.select_dtypes(include=["object"]).columns:
+        df[col] = df[col].str.strip()
+
+    # Convert numeric columns
+    numeric_cols = ["TP", "core_count", "omp_num_threads", "cpuset_mems"]
+    for col_name in numeric_cols:
+        if col_name in df.columns:
+            df[col_name] = pd.to_numeric(df[col_name], errors="coerce")
+
+    # Assign profile based on prompt/output tokens
+    if "prompt toks" in df.columns and "output toks" in df.columns:
+        df["profile"] = assign_profile_vectorized(df)
+
+    # Calculate efficiency (output tokens/sec per core) where core_count > 0
+    if "output_tok/sec" in df.columns and "core_count" in df.columns:
+        cores = pd.to_numeric(df["core_count"], errors="coerce")
+        df["efficiency"] = np.where(cores > 0, df["output_tok/sec"] / cores, np.nan)
+
+    # Convert TTFT metrics from milliseconds to seconds
+    ttft_cols = [
+        "ttft_median",
+        "ttft_p95",
+        "ttft_p1",
+        "ttft_p99",
+        "ttft_p999",
+        "ttft_mean",
+    ]
+    for ttft_col in ttft_cols:
+        if ttft_col in df.columns:
+            df[f"{ttft_col}_s"] = df[ttft_col] / 1000
+
+    # Calculate error rate
+    if "successful_requests" in df.columns and "errored_requests" in df.columns:
+        total_requests = df["successful_requests"] + df["errored_requests"]
+        df["error_rate"] = (df["errored_requests"] / total_requests * 100).fillna(0)
+
+    return cast(pd.DataFrame, df)
+
+
 def load_cpu_data(file_path: str) -> Optional[pd.DataFrame]:
     """Load and preprocess vLLM CPU benchmark data from CSV file or S3.
 
@@ -100,59 +143,8 @@ def load_cpu_data(file_path: str) -> Optional[pd.DataFrame]:
         DataFrame with loaded and processed data, or None if error occurs.
     """
     try:
-        if S3_BUCKET:
-            try:
-                df = _read_csv_from_s3(S3_BUCKET, S3_KEY_CPU, S3_REGION)
-                logger.info(
-                    f"Successfully loaded CPU data from S3: s3://{S3_BUCKET}/{S3_KEY_CPU}"
-                )
-            except Exception as s3_error:
-                logger.warning(
-                    f"S3 load failed ({s3_error}), falling back to local file"
-                )
-                df = pd.read_csv(file_path)
-        else:
-            logger.info(f"Loading CPU data from local file: {file_path}")
-            df = pd.read_csv(file_path)
-
-        # Strip whitespace from string columns
-        for col in df.select_dtypes(include=["object"]).columns:
-            df[col] = df[col].str.strip()
-
-        # Convert numeric columns
-        numeric_cols = ["TP", "core_count", "omp_num_threads", "cpuset_mems"]
-        for col_name in numeric_cols:
-            if col_name in df.columns:
-                df[col_name] = pd.to_numeric(df[col_name], errors="coerce")
-
-        # Assign profile based on prompt/output tokens
-        if "prompt toks" in df.columns and "output toks" in df.columns:
-            df["profile"] = df.apply(assign_profile, axis=1)
-
-        # Calculate efficiency (output tokens/sec per core) where core_count > 0
-        if "output_tok/sec" in df.columns and "core_count" in df.columns:
-            cores = pd.to_numeric(df["core_count"], errors="coerce")
-            df["efficiency"] = np.where(cores > 0, df["output_tok/sec"] / cores, np.nan)
-
-        # Convert TTFT metrics from milliseconds to seconds
-        ttft_cols = [
-            "ttft_median",
-            "ttft_p95",
-            "ttft_p1",
-            "ttft_p99",
-            "ttft_p999",
-            "ttft_mean",
-        ]
-        for ttft_col in ttft_cols:
-            if ttft_col in df.columns:
-                df[f"{ttft_col}_s"] = df[ttft_col] / 1000
-
-        # Calculate error rate
-        if "successful_requests" in df.columns and "errored_requests" in df.columns:
-            total_requests = df["successful_requests"] + df["errored_requests"]
-            df["error_rate"] = (df["errored_requests"] / total_requests * 100).fillna(0)
-
-        return df
+        _, version_token, _ = get_dataset_version_token("cpu", file_path)
+        return cast(pd.DataFrame, _load_cpu_data_cached(file_path, version_token))
     except FileNotFoundError:
         st.error(f"Error: The data file was not found at '{file_path}'.")
         return None

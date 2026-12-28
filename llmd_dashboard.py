@@ -5,11 +5,10 @@ LLM-D benchmark results with disaggregated prefill/decode architecture.
 """
 
 import contextlib
-import io
 import logging
 import os
 import sys
-from typing import Literal, Optional
+from typing import Literal, Optional, cast
 
 import numpy as np
 import pandas as pd
@@ -17,6 +16,15 @@ import plotly.express as px
 import plotly.graph_objects as go
 import plotly.io as pio
 import streamlit as st
+
+from data_store import (
+    MAX_CACHED_DATASETS,
+    get_dataset_version_token,
+    load_raw_dataset,
+)
+from data_store import (
+    read_csv_from_s3 as _ds_read_csv_from_s3,
+)
 
 # ── Regression threshold policy ─────────────────────────────────
 # P50/central metrics: throughput and the E2E latency median.
@@ -199,31 +207,7 @@ def _read_csv_from_s3(bucket: str, key: str, region: str = "us-east-1") -> pd.Da
     Returns:
         DataFrame with the CSV data.
     """
-    import boto3
-    from botocore import UNSIGNED
-    from botocore.config import Config
-
-    if AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY:
-        s3_client = boto3.client(
-            "s3",
-            region_name=region,
-            aws_access_key_id=AWS_ACCESS_KEY_ID,
-            aws_secret_access_key=AWS_SECRET_ACCESS_KEY,
-        )
-    else:
-        try:
-            s3_client = boto3.client("s3", region_name=region)
-            s3_client.head_object(Bucket=bucket, Key=key)
-        except Exception:
-            s3_client = boto3.client(
-                "s3",
-                region_name=region,
-                config=Config(signature_version=UNSIGNED),
-            )
-
-    response = s3_client.get_object(Bucket=bucket, Key=key)
-    csv_content = response["Body"].read().decode("utf-8")
-    return pd.read_csv(io.StringIO(csv_content))
+    return _ds_read_csv_from_s3(bucket, key, region)
 
 
 def _geometric_mean(values):
@@ -704,12 +688,90 @@ def format_custom_isl_osl(pair):
     return _CUSTOM_ISL_OSL_LABELS.get(pair, pair)
 
 
-@st.cache_data(ttl=300)
+def assign_profile_vectorized(df: pd.DataFrame) -> np.ndarray:
+    """Assign profile labels from ISL/OSL columns using vectorized ops."""
+    prompt = pd.to_numeric(df["prompt toks"], errors="coerce").fillna(0).astype(int)
+    output = pd.to_numeric(df["output toks"], errors="coerce").fillna(0).astype(int)
+    return cast(
+        np.ndarray,
+        np.where(
+            (prompt == 0) & (output == 0),
+            "Custom ISL/OSL",
+            prompt.astype(str) + "/" + output.astype(str),
+        ),
+    )
+
+
+@st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
+def _load_llmd_data_cached(file_path: str, version_token: str) -> pd.DataFrame:
+    """Load and preprocess LLM-D benchmark data keyed by backend version token."""
+    raw_df, _ = load_raw_dataset("llmd", file_path)
+    df = raw_df.copy()
+
+    # Strip whitespace from string columns
+    col: str
+    for col in df.select_dtypes(include=["object"]).columns:
+        df[col] = df[col].str.strip()  # type: ignore[assignment]
+
+    # Convert numeric columns
+    numeric_cols = [
+        "TP",
+        "DP",
+        "EP",
+        "replicas",
+        "prefill_pod_count",
+        "decode_pod_count",
+    ]
+    for col_name in numeric_cols:
+        if col_name in df.columns:
+            df[col_name] = pd.to_numeric(df[col_name], errors="coerce")
+
+    # Replace 0 with NaN for pod counts — 0 means "not applicable", not "zero pods"
+    for pod_col in ["prefill_pod_count", "decode_pod_count"]:
+        if pod_col in df.columns:
+            df[pod_col] = df[pod_col].replace(0, pd.NA)
+
+    # Assign profile based on prompt/output tokens
+    if "prompt toks" in df.columns and "output toks" in df.columns:
+        df["profile"] = assign_profile_vectorized(df)
+        df["custom_isl_osl"] = np.where(
+            df["profile"] == "Custom ISL/OSL",
+            df["prompt toks"].astype(int).astype(str)
+            + "/"
+            + df["output toks"].astype(int).astype(str),
+            "",
+        )
+
+    # Calculate efficiency ratio (output tokens/sec per TP unit)
+    if "output_tok/sec" in df.columns and "TP" in df.columns:
+        df["efficiency_ratio"] = df["output_tok/sec"] / df["TP"]
+
+    # Convert TTFT metrics from milliseconds to seconds for consistency with RHAIIS dashboard
+    ttft_cols = [
+        "ttft_median",
+        "ttft_p95",
+        "ttft_p1",
+        "ttft_p99",
+        "ttft_p999",
+        "ttft_mean",
+    ]
+    for ttft_col in ttft_cols:
+        if ttft_col in df.columns:
+            df[f"{ttft_col}_s"] = df[ttft_col] / 1000
+
+    # Calculate error rate (percentage of failed requests)
+    if "successful_requests" in df.columns and "errored_requests" in df.columns:
+        total_requests = df["successful_requests"] + df["errored_requests"]
+        df["error_rate"] = (df["errored_requests"] / total_requests * 100).fillna(0)
+
+    return cast(pd.DataFrame, df)
+
+
 def load_llmd_data(file_path: str) -> Optional[pd.DataFrame]:
     """Load and preprocess LLM-D benchmark data from CSV file or S3.
 
-    If S3_BUCKET environment variable is set, data is loaded from S3.
-    Otherwise, falls back to local file system.
+    If S3_BUCKET environment variable is set, data is loaded from S3 using
+    ETag-based cache invalidation. Otherwise, falls back to local file system.
 
     Args:
         file_path: Path to the CSV file to load (fallback).
@@ -718,78 +780,8 @@ def load_llmd_data(file_path: str) -> Optional[pd.DataFrame]:
         DataFrame with loaded and processed data, or None if error occurs.
     """
     try:
-        # Try S3 first if configured
-        if S3_BUCKET:
-            try:
-                df = _read_csv_from_s3(S3_BUCKET, S3_KEY_LLMD, S3_REGION)
-                logger.info(
-                    f"Successfully loaded LLM-D data from S3: s3://{S3_BUCKET}/{S3_KEY_LLMD}"
-                )
-            except Exception as s3_error:
-                logger.warning(
-                    f"S3 load failed ({s3_error}), falling back to local file"
-                )
-                df = pd.read_csv(file_path)
-        else:
-            logger.info(f"Loading LLM-D data from local file: {file_path}")
-            df = pd.read_csv(file_path)
-        # Strip whitespace from string columns
-        col: str
-        for col in df.select_dtypes(include=["object"]).columns:
-            df[col] = df[col].str.strip()  # type: ignore[assignment]
-
-        # Convert numeric columns
-        numeric_cols = [
-            "TP",
-            "DP",
-            "EP",
-            "replicas",
-            "prefill_pod_count",
-            "decode_pod_count",
-        ]
-        for col_name in numeric_cols:
-            if col_name in df.columns:
-                df[col_name] = pd.to_numeric(df[col_name], errors="coerce")
-
-        # Replace 0 with NaN for pod counts — 0 means "not applicable", not "zero pods"
-        for pod_col in ["prefill_pod_count", "decode_pod_count"]:
-            if pod_col in df.columns:
-                df[pod_col] = df[pod_col].replace(0, pd.NA)
-
-        # Assign profile based on prompt/output tokens
-        if "prompt toks" in df.columns and "output toks" in df.columns:
-            df["profile"] = df.apply(assign_profile, axis=1)
-            df["custom_isl_osl"] = np.where(
-                df["profile"] == "Custom ISL/OSL",
-                df["prompt toks"].astype(int).astype(str)
-                + "/"
-                + df["output toks"].astype(int).astype(str),
-                "",
-            )
-
-        # Calculate efficiency ratio (output tokens/sec per TP unit)
-        if "output_tok/sec" in df.columns and "TP" in df.columns:
-            df["efficiency_ratio"] = df["output_tok/sec"] / df["TP"]
-
-        # Convert TTFT metrics from milliseconds to seconds for consistency with RHAIIS dashboard
-        ttft_cols = [
-            "ttft_median",
-            "ttft_p95",
-            "ttft_p1",
-            "ttft_p99",
-            "ttft_p999",
-            "ttft_mean",
-        ]
-        for ttft_col in ttft_cols:
-            if ttft_col in df.columns:
-                df[f"{ttft_col}_s"] = df[ttft_col] / 1000
-
-        # Calculate error rate (percentage of failed requests)
-        if "successful_requests" in df.columns and "errored_requests" in df.columns:
-            total_requests = df["successful_requests"] + df["errored_requests"]
-            df["error_rate"] = (df["errored_requests"] / total_requests * 100).fillna(0)
-
-        return df
+        _, version_token, _ = get_dataset_version_token("llmd", file_path)
+        return cast(pd.DataFrame, _load_llmd_data_cached(file_path, version_token))
     except FileNotFoundError:
         st.error(f"Error: The data file was not found at '{file_path}'.")
         return None
@@ -1640,12 +1632,28 @@ def render_llmd_filters(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     return filtered_df, filter_selections
 
 
-@st.cache_data(ttl=300)
+@st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
+def _load_rhaiis_data_cached(file_path: str, version_token: str) -> pd.DataFrame:
+    """Load RHAIIS comparison data sharing the unified raw RHAIIS cache."""
+    raw_df, _ = load_raw_dataset("rhaiis", file_path)
+    df = raw_df.copy()
+
+    # Strip whitespace from string columns
+    col: str
+    for col in df.select_dtypes(include=["object"]).columns:
+        df[col] = df[col].str.strip()  # type: ignore[assignment]
+
+    # Assign profile based on prompt/output tokens (same as llmd_data)
+    if "prompt toks" in df.columns and "output toks" in df.columns:
+        df["profile"] = assign_profile_vectorized(df)
+
+    return cast(pd.DataFrame, df)
+
+
 def load_rhaiis_data(file_path: str = "consolidated_dashboard.csv") -> pd.DataFrame:
     """Load RHAIIS data for comparison from S3 or local file.
 
-    If S3_BUCKET environment variable is set, data is loaded from S3.
-    Otherwise, falls back to local file system.
+    Shares the unified ``data_store`` raw RHAIIS cache with the main dashboard.
 
     Args:
         file_path: Path to the RHAIIS CSV file (fallback).
@@ -1654,31 +1662,8 @@ def load_rhaiis_data(file_path: str = "consolidated_dashboard.csv") -> pd.DataFr
         DataFrame with RHAIIS data.
     """
     try:
-        # Try S3 first if configured
-        if S3_BUCKET:
-            try:
-                df = _read_csv_from_s3(S3_BUCKET, S3_KEY, S3_REGION)
-                logger.info(
-                    f"Successfully loaded RHAIIS data from S3: s3://{S3_BUCKET}/{S3_KEY}"
-                )
-            except Exception as s3_error:
-                logger.warning(
-                    f"S3 load failed ({s3_error}), falling back to local file"
-                )
-                df = pd.read_csv(file_path)
-        else:
-            df = pd.read_csv(file_path)
-
-        # Strip whitespace from string columns
-        col: str
-        for col in df.select_dtypes(include=["object"]).columns:
-            df[col] = df[col].str.strip()  # type: ignore[assignment]
-
-        # Assign profile based on prompt/output tokens (same as llmd_data)
-        if "prompt toks" in df.columns and "output toks" in df.columns:
-            df["profile"] = df.apply(assign_profile, axis=1)
-
-        return df
+        _, version_token, _ = get_dataset_version_token("rhaiis", file_path)
+        return cast(pd.DataFrame, _load_rhaiis_data_cached(file_path, version_token))
     except Exception as e:
         logger.error(f"Error loading RHAIIS data: {str(e)}")
         st.error(f"Error loading RHAIIS data: {str(e)}")
