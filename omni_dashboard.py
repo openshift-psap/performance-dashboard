@@ -29,7 +29,6 @@ from dashboard_taxonomy import (
 )
 from data_store import (
     MAX_CACHED_DATASETS,
-    get_dataset_version_token,
     load_raw_dataset,
 )
 from data_store import (
@@ -558,17 +557,18 @@ def _normalise(df: pd.DataFrame) -> pd.DataFrame:
 
 
 @st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
-def _load_omni_data_cached(file_path: str, version_token: str) -> pd.DataFrame:
-    """Load and normalise the Omni dataset keyed by backend version token."""
-    raw_df, _ = load_raw_dataset("omni", file_path)
-    return _normalise(raw_df)
+def _preprocess_omni_data_cached(
+    version_token: str, _raw_df: pd.DataFrame
+) -> pd.DataFrame:
+    """Normalise the Omni dataset once per effective backend version token."""
+    return _normalise(_raw_df)
 
 
 def load_omni_data(file_path: str) -> Optional[pd.DataFrame]:
     """Load the Omni CSV from S3 when configured, otherwise from file_path."""
     try:
-        _, version_token, _ = get_dataset_version_token("omni", file_path)
-        return _load_omni_data_cached(file_path, version_token)
+        raw_df, version_token = load_raw_dataset("omni", file_path)
+        return _preprocess_omni_data_cached(version_token, raw_df)
     except FileNotFoundError:
         st.error(f"Omni data file not found: {file_path}")
         return None

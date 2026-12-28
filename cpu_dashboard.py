@@ -20,7 +20,6 @@ import streamlit as st
 
 from data_store import (
     MAX_CACHED_DATASETS,
-    get_dataset_version_token,
     load_raw_dataset,
 )
 from data_store import (
@@ -88,10 +87,11 @@ def assign_profile_vectorized(df: pd.DataFrame) -> pd.Series:
 
 
 @st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
-def _load_cpu_data_cached(file_path: str, version_token: str) -> pd.DataFrame:
-    """Load and preprocess vLLM CPU benchmark data keyed by version token."""
-    raw_df, _ = load_raw_dataset("cpu", file_path)
-    df = raw_df.copy()
+def _preprocess_cpu_data_cached(
+    version_token: str, _raw_df: pd.DataFrame
+) -> pd.DataFrame:
+    """Preprocess vLLM CPU benchmark data once per effective version token."""
+    df = _raw_df.copy()
 
     # Strip whitespace from string columns
     for col in df.select_dtypes(include=["object"]).columns:
@@ -143,8 +143,8 @@ def load_cpu_data(file_path: str) -> Optional[pd.DataFrame]:
         DataFrame with loaded and processed data, or None if error occurs.
     """
     try:
-        _, version_token, _ = get_dataset_version_token("cpu", file_path)
-        return cast(pd.DataFrame, _load_cpu_data_cached(file_path, version_token))
+        raw_df, version_token = load_raw_dataset("cpu", file_path)
+        return cast(pd.DataFrame, _preprocess_cpu_data_cached(version_token, raw_df))
     except FileNotFoundError:
         st.error(f"Error: The data file was not found at '{file_path}'.")
         return None
