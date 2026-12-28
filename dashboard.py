@@ -35,7 +35,6 @@ from data_store import (
     DEFAULT_REFRESH_TTL_SECONDS,
     MAX_CACHED_DATASETS,
     get_data_source,
-    get_dataset_version_token,
     load_raw_dataset,
     normalize_int_string_series,
 )
@@ -478,12 +477,11 @@ def _preprocess_rhaiis_data(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Data
 
 
 @st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
-def _load_prepared_rhaiis_cached(
-    file_path: str, version_token: str
+def _preprocess_rhaiis_cached(
+    version_token: str, _raw_df: pd.DataFrame
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Load and preprocess RHAIIS aggregate and per-turn frames once per version."""
-    raw_df, _ = load_raw_dataset("rhaiis", file_path)
-    return _preprocess_rhaiis_data(raw_df)
+    """Preprocess RHAIIS aggregate and per-turn frames once per effective version."""
+    return _preprocess_rhaiis_data(_raw_df)
 
 
 def load_prepared_rhaiis_data(
@@ -491,10 +489,10 @@ def load_prepared_rhaiis_data(
 ) -> tuple[Optional[pd.DataFrame], pd.DataFrame]:
     """Load preprocessed RHAIIS aggregate and per-turn DataFrames from S3 or local CSV."""
     try:
-        _, version_token, _ = get_dataset_version_token("rhaiis", file_path)
+        raw_df, version_token = load_raw_dataset("rhaiis", file_path)
         return cast(
             tuple[Optional[pd.DataFrame], pd.DataFrame],
-            _load_prepared_rhaiis_cached(file_path, version_token),
+            _preprocess_rhaiis_cached(version_token, raw_df),
         )
     except FileNotFoundError:
         st.error(

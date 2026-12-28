@@ -153,3 +153,136 @@ def test_s3_failure_falls_back_to_local_csv(tmp_path, monkeypatch):
         assert token.startswith("local:")
         assert df["model"].tolist() == ["local_m"]
         assert df["val"].tolist() == [42]
+
+
+def _advance_mtime(path: Path) -> None:
+    stat = os.stat(path)
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+
+def test_s3_download_failure_after_head_refreshes_prepared_caches_on_local_change(
+    tmp_path, monkeypatch, sample_csv_data
+):
+    """When S3 head succeeds but download fails, prepared caches must key on the local token."""
+    import cpu_dashboard
+    import llmd_dashboard
+
+    monkeypatch.setenv("S3_BUCKET", "test-bucket")
+    monkeypatch.setenv("S3_KEY", "rhaiis.csv")
+    monkeypatch.setenv("S3_KEY_LLMD", "llmd.csv")
+    monkeypatch.setenv("S3_KEY_CPU", "cpu.csv")
+    monkeypatch.setenv("S3_REGION", "us-east-1")
+
+    llmd_csv = tmp_path / "llmd.csv"
+    cpu_csv = tmp_path / "cpu.csv"
+    rhaiis_csv = tmp_path / "consolidated_dashboard.csv"
+
+    base_row = sample_csv_data.iloc[[0]].copy()
+    base_row.to_csv(llmd_csv, index=False)
+    base_row.assign(core_count=64).to_csv(cpu_csv, index=False)
+    base_row.to_csv(rhaiis_csv, index=False)
+
+    unchanged_head = {
+        "ETag": '"unchanged-etag"',
+        "LastModified": "2026-12-28T00:00:00Z",
+        "ContentLength": 123,
+    }
+
+    with (
+        patch("data_store.head_s3_object", return_value=unchanged_head),
+        patch("data_store.read_s3_object", side_effect=RuntimeError("GetObject 403")),
+    ):
+        llmd_df1 = llmd_dashboard.load_llmd_data(str(llmd_csv))
+        rhaiis_cmp_df1 = llmd_dashboard.load_rhaiis_data(str(rhaiis_csv))
+        cpu_df1 = cpu_dashboard.load_cpu_data(str(cpu_csv))
+        assert llmd_df1 is not None and len(llmd_df1) == 1
+        assert len(rhaiis_cmp_df1) == 1
+        assert cpu_df1 is not None and len(cpu_df1) == 1
+
+        # Update local fallback CSVs while S3 metadata remains completely unchanged.
+        two_rows = sample_csv_data.iloc[:2].copy()
+        two_rows.to_csv(llmd_csv, index=False)
+        _advance_mtime(llmd_csv)
+        two_rows.assign(core_count=64).to_csv(cpu_csv, index=False)
+        _advance_mtime(cpu_csv)
+        two_rows.to_csv(rhaiis_csv, index=False)
+        _advance_mtime(rhaiis_csv)
+
+        llmd_df2 = llmd_dashboard.load_llmd_data(str(llmd_csv))
+        rhaiis_cmp_df2 = llmd_dashboard.load_rhaiis_data(str(rhaiis_csv))
+        cpu_df2 = cpu_dashboard.load_cpu_data(str(cpu_csv))
+        assert llmd_df2 is not None and len(llmd_df2) == 2
+        assert len(rhaiis_cmp_df2) == 2
+        assert cpu_df2 is not None and len(cpu_df2) == 2
+
+        if (ROOT / "omni_dashboard.py").exists():
+            import omni_dashboard
+
+            monkeypatch.setenv("S3_KEY_OMNI", "omni.csv")
+            omni_csv = tmp_path / "omni.csv"
+            pd.DataFrame({"model": ["omni-v1"], "concurrency": [1]}).to_csv(
+                omni_csv, index=False
+            )
+            omni_df1 = omni_dashboard.load_omni_data(str(omni_csv))
+            assert omni_df1 is not None and len(omni_df1) == 1
+
+            pd.DataFrame(
+                {"model": ["omni-v1", "omni-v2"], "concurrency": [1, 2]}
+            ).to_csv(omni_csv, index=False)
+            _advance_mtime(omni_csv)
+            omni_df2 = omni_dashboard.load_omni_data(str(omni_csv))
+            assert omni_df2 is not None and len(omni_df2) == 2
+
+
+def test_rhaiis_dashboard_refreshes_local_fallback_when_s3_download_fails(
+    tmp_path, monkeypatch, sample_csv_data, request
+):
+    """RHAIIS prepared cache must refresh when S3 head succeeds, download fails, and local CSV changes."""
+    from streamlit import cache_data
+    from streamlit.testing.v1 import AppTest
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("S3_BUCKET", "test-bucket")
+    monkeypatch.setenv("S3_KEY", "rhaiis.csv")
+    monkeypatch.setenv("S3_REGION", "us-east-1")
+
+    csv_path = tmp_path / "consolidated_dashboard.csv"
+    v1_row = sample_csv_data.iloc[[0]].copy()
+    v1_row["model"] = "fallback/model-v1"
+    v1_row["version"] = "RHAIIS-3.6-GA"
+    v1_row.to_csv(csv_path, index=False)
+
+    unchanged_head = {
+        "ETag": '"unchanged-etag"',
+        "LastModified": "2026-12-28T00:00:00Z",
+        "ContentLength": 123,
+    }
+
+    cache_data.clear()
+    request.addfinalizer(cache_data.clear)
+    dashboard_path = str(ROOT / "dashboard.py")
+
+    with (
+        patch("data_store.head_s3_object", return_value=unchanged_head),
+        patch("data_store.read_s3_object", side_effect=RuntimeError("GetObject 403")),
+    ):
+        app1 = AppTest.from_file(dashboard_path, default_timeout=30)
+        app1.query_params.update({"section": "filtered_data"})
+        app1.run()
+        assert not app1.exception
+        models1 = next(m for m in app1.multiselect if "Model" in m.label).options
+        assert models1 == ["fallback/model-v1"]
+
+        # Modify the local fallback CSV while S3 ETag stays unchanged.
+        v2_row = sample_csv_data.iloc[[0]].copy()
+        v2_row["model"] = "fallback/model-v2"
+        v2_row["version"] = "RHAIIS-3.6-GA"
+        pd.concat([v1_row, v2_row], ignore_index=True).to_csv(csv_path, index=False)
+        _advance_mtime(csv_path)
+
+        app2 = AppTest.from_file(dashboard_path, default_timeout=30)
+        app2.query_params.update({"section": "filtered_data"})
+        app2.run()
+        assert not app2.exception
+        models2 = next(m for m in app2.multiselect if "Model" in m.label).options
+        assert sorted(models2) == ["fallback/model-v1", "fallback/model-v2"]

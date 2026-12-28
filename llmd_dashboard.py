@@ -19,7 +19,6 @@ import streamlit as st
 
 from data_store import (
     MAX_CACHED_DATASETS,
-    get_dataset_version_token,
     load_raw_dataset,
 )
 from data_store import (
@@ -703,10 +702,11 @@ def assign_profile_vectorized(df: pd.DataFrame) -> np.ndarray:
 
 
 @st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
-def _load_llmd_data_cached(file_path: str, version_token: str) -> pd.DataFrame:
-    """Load and preprocess LLM-D benchmark data keyed by backend version token."""
-    raw_df, _ = load_raw_dataset("llmd", file_path)
-    df = raw_df.copy()
+def _preprocess_llmd_data_cached(
+    version_token: str, _raw_df: pd.DataFrame
+) -> pd.DataFrame:
+    """Preprocess LLM-D benchmark data once per effective backend version token."""
+    df = _raw_df.copy()
 
     # Strip whitespace from string columns
     col: str
@@ -780,8 +780,8 @@ def load_llmd_data(file_path: str) -> Optional[pd.DataFrame]:
         DataFrame with loaded and processed data, or None if error occurs.
     """
     try:
-        _, version_token, _ = get_dataset_version_token("llmd", file_path)
-        return cast(pd.DataFrame, _load_llmd_data_cached(file_path, version_token))
+        raw_df, version_token = load_raw_dataset("llmd", file_path)
+        return cast(pd.DataFrame, _preprocess_llmd_data_cached(version_token, raw_df))
     except FileNotFoundError:
         st.error(f"Error: The data file was not found at '{file_path}'.")
         return None
@@ -1633,10 +1633,11 @@ def render_llmd_filters(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
 
 
 @st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
-def _load_rhaiis_data_cached(file_path: str, version_token: str) -> pd.DataFrame:
-    """Load RHAIIS comparison data sharing the unified raw RHAIIS cache."""
-    raw_df, _ = load_raw_dataset("rhaiis", file_path)
-    df = raw_df.copy()
+def _preprocess_rhaiis_data_cached(
+    version_token: str, _raw_df: pd.DataFrame
+) -> pd.DataFrame:
+    """Preprocess RHAIIS comparison data once per effective backend version token."""
+    df = _raw_df.copy()
 
     # Strip whitespace from string columns
     col: str
@@ -1662,8 +1663,8 @@ def load_rhaiis_data(file_path: str = "consolidated_dashboard.csv") -> pd.DataFr
         DataFrame with RHAIIS data.
     """
     try:
-        _, version_token, _ = get_dataset_version_token("rhaiis", file_path)
-        return cast(pd.DataFrame, _load_rhaiis_data_cached(file_path, version_token))
+        raw_df, version_token = load_raw_dataset("rhaiis", file_path)
+        return cast(pd.DataFrame, _preprocess_rhaiis_data_cached(version_token, raw_df))
     except Exception as e:
         logger.error(f"Error loading RHAIIS data: {str(e)}")
         st.error(f"Error loading RHAIIS data: {str(e)}")
