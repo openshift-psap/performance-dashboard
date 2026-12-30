@@ -897,6 +897,11 @@ def _render_sidebar_nav() -> str:
         st.session_state.omni_active_section = (
             requested if requested in valid_sections else "🏠 Overview"
         )
+
+    def _select_omni_section(target_section: str) -> None:
+        st.session_state.omni_active_section = target_section
+        st.query_params["section"] = target_section
+
     with st.sidebar:
         for group_name, sections in OMNI_NAV_GROUPS:
             st.markdown(
@@ -904,15 +909,14 @@ def _render_sidebar_nav() -> str:
             )
             for section in sections:
                 active = section == st.session_state.omni_active_section
-                if st.button(
+                st.button(
                     section,
                     key=f"omni_nav_{section}",
                     use_container_width=True,
                     type="primary" if active else "secondary",
-                ):
-                    st.session_state.omni_active_section = section
-                    st.query_params["section"] = section
-                    st.rerun()
+                    on_click=_select_omni_section,
+                    args=(section,),
+                )
     st.query_params["section"] = st.session_state.omni_active_section
     return st.session_state.omni_active_section
 
@@ -1139,6 +1143,7 @@ def _group_is_matrix(group: pd.DataFrame) -> bool:
     )
 
 
+@st.fragment
 def _view_logs(df: pd.DataFrame):
     st.subheader("📋 View Logs")
 
@@ -1334,9 +1339,11 @@ def _view_logs(df: pd.DataFrame):
         file_name=f"{safe_key}.log",
         mime="text/plain",
         key=f"omni_download_log_{safe_key}",
+        on_click="ignore",
     )
 
 
+@st.fragment
 def _overview(df: pd.DataFrame):
     rows, models = len(df), df["model"].nunique()
     col1, col2, col3, col4 = st.columns(4)
@@ -1361,6 +1368,7 @@ def _overview(df: pd.DataFrame):
     st.dataframe(coverage, use_container_width=True, hide_index=True)
 
 
+@st.fragment
 def _performance_plots(df: pd.DataFrame):
     st.subheader("📊 Performance Plots")
     st.markdown(
@@ -2206,6 +2214,7 @@ def _model_comparison_summary(
     return summary
 
 
+@st.fragment
 def _compare_versions(df: pd.DataFrame):
     st.subheader("⚖️ Compare Versions")
     st.markdown(
@@ -2539,6 +2548,7 @@ def _compare_versions(df: pd.DataFrame):
         data=summary.to_csv(index=False).encode("utf-8"),
         file_name="omni_version_comparison.csv",
         mime="text/csv",
+        on_click="ignore",
     )
     st.query_params["cv_base"] = baseline
     st.query_params["cv_comp"] = candidate
@@ -2548,6 +2558,7 @@ def _compare_versions(df: pd.DataFrame):
     st.query_params["cv_stat"] = statistic or ""
 
 
+@st.fragment
 def _filtered_data(df: pd.DataFrame):
     st.subheader("📄 Filtered Data")
     show_all = st.toggle("Show all columns", value=False, key="omni_filtered_show_all")
@@ -2563,6 +2574,7 @@ def _filtered_data(df: pd.DataFrame):
         data=df.to_csv(index=False).encode("utf-8"),
         file_name="consolidated_dashboard_omni_filtered.csv",
         mime="text/csv",
+        on_click="ignore",
     )
 
 
