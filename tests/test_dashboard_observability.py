@@ -183,6 +183,68 @@ def test_add_observability_links_does_not_mutate_input():
     assert linked.loc[0, "mlflow_link"].endswith("/runs/abc123/artifacts?workspace=ws")
 
 
+def test_add_observability_links_matches_row_builders_across_edge_cases():
+    source = pd.DataFrame(
+        [
+            {
+                "accelerator": "H200",
+                "run": "H200-ZEUS2-model-tp1",
+                "version": "RHAIIS-3.6",
+                "guidellm_start_time_ms": 1767000000000,
+                "guidellm_end_time_ms": 1767000005000,
+                "uuid": "u1",
+                "mlflow_run_id": "r1",
+                "mlflow_experiment_id": "12",
+            },
+            {
+                "accelerator": "H200",
+                "run": "athena-gpt-oss-tp2",
+                "version": "SGLang-0.5.11",
+                "guidellm_start_time_ms": 1767300000000,
+                "guidellm_end_time_ms": 1767300005000,
+                "uuid": "u2",
+                "mlflow_run_id": "",
+                "mlflow_experiment_id": 12,
+            },
+            {
+                "accelerator": "B200",
+                "run": None,
+                "version": "vLLM-0.28.0",
+                "guidellm_start_time_ms": float("nan"),
+                "guidellm_end_time_ms": 1767000005000,
+                "uuid": "u3",
+                "mlflow_run_id": "r3",
+                "mlflow_experiment_id": float("inf"),
+            },
+            {
+                "accelerator": "MI355X",
+                "run": "MI355X-model-tp1",
+                "version": "RHAIIS-3.6",
+                "guidellm_start_time_ms": 1767000000000,
+                "guidellm_end_time_ms": 1767000005000,
+                "uuid": "u4",
+                "mlflow_run_id": "r4",
+                "mlflow_experiment_id": 7.0,
+            },
+        ]
+    )
+
+    linked = add_observability_links(source, "https://mlflow.example", "ws")
+    expected_grafana = [create_grafana_link(row) for _, row in source.iterrows()]
+    expected_mlflow = [
+        create_mlflow_link(row, "https://mlflow.example", "ws")
+        for _, row in source.iterrows()
+    ]
+
+    assert linked["grafana_metrics_link"].tolist() == expected_grafana
+    assert linked["mlflow_link"].tolist() == expected_mlflow
+
+    empty = add_observability_links(source.iloc[0:0], "https://mlflow.example", "ws")
+    assert empty.empty
+    assert list(empty["grafana_metrics_link"]) == []
+    assert list(empty["mlflow_link"]) == []
+
+
 def test_compare_filtered_rows_only_include_paired_models_and_selected_concurrency():
     v1 = pd.DataFrame(
         [
