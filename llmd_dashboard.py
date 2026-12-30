@@ -767,6 +767,24 @@ def _preprocess_llmd_data_cached(
     return cast(pd.DataFrame, df)
 
 
+def load_llmd_data_with_token(
+    file_path: str,
+) -> tuple[Optional[pd.DataFrame], str]:
+    """Load and preprocess LLM-D data along with its effective version token."""
+    try:
+        raw_df, version_token = load_raw_dataset("llmd", file_path)
+        return (
+            cast(pd.DataFrame, _preprocess_llmd_data_cached(version_token, raw_df)),
+            version_token,
+        )
+    except FileNotFoundError:
+        st.error(f"Error: The data file was not found at '{file_path}'.")
+        return None, ""
+    except Exception as e:
+        st.error(f"Error loading data from '{file_path}': {str(e)}")
+        return None, ""
+
+
 def load_llmd_data(file_path: str) -> Optional[pd.DataFrame]:
     """Load and preprocess LLM-D benchmark data from CSV file or S3.
 
@@ -779,15 +797,8 @@ def load_llmd_data(file_path: str) -> Optional[pd.DataFrame]:
     Returns:
         DataFrame with loaded and processed data, or None if error occurs.
     """
-    try:
-        raw_df, version_token = load_raw_dataset("llmd", file_path)
-        return cast(pd.DataFrame, _preprocess_llmd_data_cached(version_token, raw_df))
-    except FileNotFoundError:
-        st.error(f"Error: The data file was not found at '{file_path}'.")
-        return None
-    except Exception as e:
-        st.error(f"Error loading data from '{file_path}': {str(e)}")
-        return None
+    df, _ = load_llmd_data_with_token(file_path)
+    return df
 
 
 def render_llmd_filters(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
@@ -1671,6 +1682,7 @@ def load_rhaiis_data(file_path: str = "consolidated_dashboard.csv") -> pd.DataFr
         return pd.DataFrame()
 
 
+@st.fragment
 def render_rhaiis_comparison_section(llmd_filtered_df: pd.DataFrame, use_expander=True):
     """Render comparison section between LLM-D and RHAIIS.
 
@@ -2900,7 +2912,29 @@ def render_compare_versions_section(df, use_expander=True):
             st.info("No comparison data available for the selected filters.")
 
 
-def render_llmd_overview_section(df):
+@st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
+def _compute_llmd_overview_data_cached(
+    version_token: str,
+    _df: pd.DataFrame,
+    version_pairs_key: tuple[tuple[str, str], ...],
+    upstream_pairs_key: tuple[tuple[str, str], ...],
+):
+    """Cache LLM-D Overview aggregation per data version and release pair."""
+    version_pairs = [
+        {"current": current, "previous": previous}
+        for current, previous in version_pairs_key
+    ]
+    upstream_pairs = [
+        {"current": current, "upstream": upstream}
+        for current, upstream in upstream_pairs_key
+    ]
+    return _compute_llmd_overview_data(
+        _df, version_pairs=version_pairs, upstream_pairs=upstream_pairs
+    )
+
+
+@st.fragment
+def render_llmd_overview_section(df, version_token=None):
     """Render the Overview page for the LLM-D dashboard."""
     header_col, _spacer, dropdown_col = st.columns([2, 5, 3])
     with header_col:
@@ -2926,9 +2960,17 @@ def render_llmd_overview_section(df):
     )
 
     upstream_pairs = selected_cfg.get("upstream", [])
-    data = _compute_llmd_overview_data(
-        df, version_pairs=version_pairs, upstream_pairs=upstream_pairs
-    )
+    if version_token:
+        data = _compute_llmd_overview_data_cached(
+            version_token,
+            df,
+            tuple((p["current"], p["previous"]) for p in version_pairs),
+            tuple((p["current"], p["upstream"]) for p in upstream_pairs),
+        )
+    else:
+        data = _compute_llmd_overview_data(
+            df, version_pairs=version_pairs, upstream_pairs=upstream_pairs
+        )
 
     _METRIC_SHORT = {"TTFT P95": "TTFT", "ITL P95": "ITL", "Throughput": "Tput"}
 
@@ -4003,6 +4045,7 @@ Changes within ±{LLMD_NEUTRAL_THRESHOLD_PCT:.0f} % are not counted as losses.<b
                 row_idx += 1
 
 
+@st.fragment
 def render_performance_plots_section(filtered_df, use_expander=True):
     """Render performance plots section for LLM-D dashboard."""
     if use_expander:
@@ -4079,6 +4122,10 @@ def render_performance_plots_section(filtered_df, use_expander=True):
             )
             y_axis = y_axis_options[y_axis_label]
 
+        with contextlib.suppress(Exception):
+            st.query_params["pp_x"] = x_axis_label
+            st.query_params["pp_y"] = y_axis_label
+
         # Add units to y-axis label for certain metrics
         y_axis_display_label = y_axis_label
         if y_axis == "ttft_p95_s":
@@ -4154,6 +4201,7 @@ def render_performance_plots_section(filtered_df, use_expander=True):
             st.caption("📜 **Tip**: Scroll within the legend box to see all runs")
 
 
+@st.fragment
 def render_runtime_configs_section(filtered_df, use_expander=True):
     """Render runtime server configs section for LLM-D dashboard."""
     if use_expander:
@@ -4302,6 +4350,7 @@ def render_runtime_configs_section(filtered_df, use_expander=True):
             )
 
 
+@st.fragment
 def render_filtered_data_section(filtered_df, use_expander=True):
     """Render filtered data table section for LLM-D dashboard."""
     if use_expander:
@@ -4653,6 +4702,7 @@ LLMD_CA_CONFIGURATIONS = [
 ]
 
 
+@st.fragment
 def render_llmd_competitive_analysis_section(df):
     """Render the Competitive Analysis section for the LLM-D dashboard.
 
@@ -5444,7 +5494,7 @@ def render_llmd_dashboard(llmd_csv_path: str):
         llmd_csv_path: Path to the LLM-D CSV data file
     """
     # Load data
-    df = load_llmd_data(llmd_csv_path)
+    df, llmd_version_token = load_llmd_data_with_token(llmd_csv_path)
 
     if df is None or df.empty:
         st.error("No data available. Please check the data file.")
@@ -5563,8 +5613,11 @@ def render_llmd_dashboard(llmd_csv_path: str):
         filtered_df, filter_selections = render_llmd_filters(df)
         st.markdown("---")
     else:
-        filtered_df = df.copy()
+        filtered_df = df
         filter_selections = {}
+
+    def _select_llmd_section(target_section: str) -> None:
+        st.session_state.llmd_active_section = target_section
 
     with st.sidebar:
         for group_name, group_sections in SECTION_GROUPS:
@@ -5580,20 +5633,20 @@ def render_llmd_dashboard(llmd_csv_path: str):
                 btn_type: Literal["primary", "secondary"] = (
                     "primary" if is_active else "secondary"
                 )
-                if st.button(
+                st.button(
                     section_name,
                     key=f"llmd_nav_{section_name}",
                     use_container_width=True,
                     type=btn_type,
-                ):
-                    st.session_state.llmd_active_section = section_name
-                    st.rerun()
+                    on_click=_select_llmd_section,
+                    args=(section_name,),
+                )
 
     if not filtered_df.empty:
 
         def _render_selected_section(sel):
             if sel == "📊 Overview":
-                render_llmd_overview_section(df)
+                render_llmd_overview_section(df, version_token=llmd_version_token)
             elif sel == "📈 Performance Plots":
                 render_performance_plots_section(filtered_df, use_expander=False)
             elif sel == "⚖️ Compare Versions":
