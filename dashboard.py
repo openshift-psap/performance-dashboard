@@ -8,14 +8,12 @@ import base64
 import contextlib
 import hashlib
 import html
-import io
 import json
 import logging
 import os
 import sys
-import time
 from pathlib import Path
-from typing import cast
+from typing import Optional, cast
 
 import numpy as np
 import pandas as pd
@@ -57,6 +55,19 @@ from dashboard_taxonomy import (
     taxonomy_query_params,
     uses_legacy_methodology,
     version_label_pair_mask,
+)
+from data_store import (
+    DEFAULT_REFRESH_TTL_SECONDS,
+    MAX_CACHED_DATASETS,
+    get_data_source,
+    load_raw_dataset,
+    normalize_int_string_series,
+)
+from data_store import (
+    read_csv_from_s3 as _ds_read_csv_from_s3,
+)
+from data_store import (
+    read_s3_object as _ds_read_s3_object,
 )
 
 # ── Regression threshold policy ─────────────────────────────────
@@ -427,35 +438,7 @@ def _default_overview_pair(available_versions):
 
 def read_s3_object(bucket: str, key: str, region: str = "us-east-1") -> bytes:
     """Read an S3 object using configured, IAM, or anonymous access."""
-    try:
-        import boto3
-        from botocore import UNSIGNED
-        from botocore.config import Config
-
-        if AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY:
-            s3_client = boto3.client(
-                "s3",
-                region_name=region,
-                aws_access_key_id=AWS_ACCESS_KEY_ID,
-                aws_secret_access_key=AWS_SECRET_ACCESS_KEY,
-            )
-        else:
-            try:
-                s3_client = boto3.client("s3", region_name=region)
-                s3_client.head_object(Bucket=bucket, Key=key)
-            except Exception:
-                s3_client = boto3.client(
-                    "s3",
-                    region_name=region,
-                    config=Config(signature_version=UNSIGNED),
-                )
-
-        response = s3_client.get_object(Bucket=bucket, Key=key)
-        return cast(bytes, response["Body"].read())
-    except ImportError:
-        raise ImportError(
-            "boto3 is required for S3 access. Install with: pip install boto3"
-        )
+    return _ds_read_s3_object(bucket, key, region)
 
 
 def read_csv_from_s3(bucket: str, key: str, region: str = "us-east-1") -> pd.DataFrame:
@@ -472,15 +455,10 @@ def read_csv_from_s3(bucket: str, key: str, region: str = "us-east-1") -> pd.Dat
     Raises:
         Exception: If unable to read from S3.
     """
-    try:
-        return pd.read_csv(io.BytesIO(read_s3_object(bucket, key, region)))
-    except Exception as e:
-        raise Exception(
-            f"Failed to read from S3 bucket '{bucket}', key '{key}': {str(e)}"
-        )
+    return _ds_read_csv_from_s3(bucket, key, region)
 
 
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=DEFAULT_REFRESH_TTL_SECONDS)
 def fetch_log_from_s3(uuid_str: str) -> tuple:
     """Fetch a log file from S3 for the given UUID.
 
@@ -489,31 +467,8 @@ def fetch_log_from_s3(uuid_str: str) -> tuple:
     """
     key = f"{S3_LOGS_PREFIX}{uuid_str}.log"
     try:
-        import boto3
-        from botocore import UNSIGNED
-        from botocore.config import Config
-
-        if AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY:
-            s3_client = boto3.client(
-                "s3",
-                region_name=S3_REGION,
-                aws_access_key_id=AWS_ACCESS_KEY_ID,
-                aws_secret_access_key=AWS_SECRET_ACCESS_KEY,
-            )
-        else:
-            try:
-                s3_client = boto3.client("s3", region_name=S3_REGION)
-                s3_client.head_object(Bucket=S3_LOGS_BUCKET, Key=key)
-            except Exception:
-                s3_client = boto3.client(
-                    "s3",
-                    region_name=S3_REGION,
-                    config=Config(signature_version=UNSIGNED),
-                )
-
-        response = s3_client.get_object(Bucket=S3_LOGS_BUCKET, Key=key)
-        return (True, response["Body"].read().decode("utf-8"))
-
+        raw_bytes = read_s3_object(S3_LOGS_BUCKET, key, S3_REGION)
+        return (True, raw_bytes.decode("utf-8"))
     except ImportError:
         return (False, "boto3 is required for S3 access.")
     except Exception as e:
@@ -529,7 +484,7 @@ def get_csv_source() -> str:
     Returns:
         'S3' if S3_BUCKET is configured, otherwise 'local'.
     """
-    return "S3" if S3_BUCKET else "local"
+    return get_data_source()
 
 
 def get_logo_base64():
@@ -546,62 +501,208 @@ def get_logo_base64():
         return None
 
 
-@st.cache_data(ttl=300)  # Cache for 5 minutes max
-def load_data(file_path, cache_key=None):
-    """Load and preprocess performance data from CSV file or S3.
+def _preprocess_rhaiis_data(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Clean, normalize taxonomy, and derive all cached RHAIIS DataFrame columns."""
+    df = raw_df.copy()
+    df["run"] = df["run"].str.strip()
+    df["accelerator"] = df["accelerator"].str.strip()
+    df["model"] = df["model"].str.strip()
+    df["version"] = df["version"].str.strip()
+    df["TP"] = pd.to_numeric(df["TP"], errors="coerce")
+    df = normalize_taxonomy_columns(df)
 
-    If S3_BUCKET environment variable is set, data is loaded from S3.
-    Otherwise, falls back to local file system.
+    # Filter out rows with missing critical fields - these indicate data quality issues
+    initial_row_count = len(df)
+    df = df.dropna(subset=["accelerator", "model", "version"])
+    dropped_rows = initial_row_count - len(df)
+    if dropped_rows > 0:
+        logger.warning(
+            f"Dropped {dropped_rows} rows with missing accelerator/model/version"
+        )
 
-    Args:
-        file_path: Path to the CSV file to load (used as fallback or S3 key).
-        cache_key: Optional cache key for cache invalidation.
+    df["profile"] = assign_profile_vectorized(df)
 
-    Returns:
-        DataFrame with loaded and processed data, or None if error occurs.
-    """
-    try:
-        # Try S3 first if configured
-        if S3_BUCKET:
-            try:
-                df = read_csv_from_s3(S3_BUCKET, S3_KEY, S3_REGION)
-                logger.info(
-                    f"Successfully loaded data from S3: s3://{S3_BUCKET}/{S3_KEY}"
-                )
-            except Exception as s3_error:
-                logger.warning(
-                    f"S3 load failed ({s3_error}), falling back to local file"
-                )
-                df = pd.read_csv(file_path)
-        else:
-            logger.info(f"Loading data from local file: {file_path}")
-            df = pd.read_csv(file_path)
+    # Override profile for multiturn data (turns > 1)
+    if "turns" in df.columns:
+        df.loc[df["turns"].fillna(1).astype(int) > 1, "profile"] = "Multi-turn"
 
-        df["run"] = df["run"].str.strip()
-        df["accelerator"] = df["accelerator"].str.strip()
-        df["model"] = df["model"].str.strip()
-        df["version"] = df["version"].str.strip()
-        df["TP"] = pd.to_numeric(df["TP"], errors="coerce")
-        df = normalize_taxonomy_columns(df)
+    df["custom_isl_osl"] = np.where(
+        df["profile"] == "Custom ISL/OSL",
+        df["prompt toks"].astype(int).astype(str)
+        + "/"
+        + df["output toks"].astype(int).astype(str),
+        "",
+    )
 
-        # Filter out rows with missing critical fields - these indicate data quality issues
-        initial_row_count = len(df)
-        df = df.dropna(subset=["accelerator", "model", "version"])
-        dropped_rows = initial_row_count - len(df)
-        if dropped_rows > 0:
-            logger.warning(
-                f"Dropped {dropped_rows} rows with missing accelerator/model/version"
+    df["multiturn_isl_osl"] = np.where(
+        df["profile"] == "Multi-turn",
+        df["prompt toks"].astype(int).astype(str)
+        + "/"
+        + df["output toks"].astype(int).astype(str),
+        "",
+    )
+
+    if "dataset" not in df.columns:
+        df["dataset"] = ""
+    if "spec_decoding" not in df.columns:
+        df["spec_decoding"] = ""
+    df["dataset"] = df["dataset"].fillna("").astype(str)
+    df["spec_decoding"] = df["spec_decoding"].fillna("").astype(str)
+    if "prefix_caching" not in df.columns:
+        df["prefix_caching"] = ""
+    df["prefix_caching"] = df["prefix_caching"].fillna("").astype(str)
+    df["prefix_caching"] = df["prefix_caching"].replace("", "no")
+
+    if "turn_index" in df.columns:
+        _ti = df["turn_index"].astype(str).str.strip()
+        per_turn_df = df[df["turn_index"].notna() & (_ti != "") & (_ti != "nan")].copy()
+        if not per_turn_df.empty:
+            per_turn_df["turn_index"] = pd.to_numeric(
+                per_turn_df["turn_index"], errors="coerce"
             )
+            per_turn_df = per_turn_df[per_turn_df["turn_index"].notna()].copy()
+            per_turn_df["turn_index"] = per_turn_df["turn_index"].astype(int)
+            if (
+                "errored_requests" in per_turn_df.columns
+                and "successful_requests" in per_turn_df.columns
+            ):
+                per_turn_df["error_rate"] = (
+                    per_turn_df["errored_requests"]
+                    / (
+                        per_turn_df["successful_requests"]
+                        + per_turn_df["errored_requests"]
+                    )
+                    * 100
+                ).fillna(0)
+            else:
+                per_turn_df["error_rate"] = np.nan
+            if "output_tok/sec" in per_turn_df.columns and "TP" in per_turn_df.columns:
+                per_turn_df["efficiency_ratio"] = (
+                    per_turn_df["output_tok/sec"] / per_turn_df["TP"]
+                ).replace([np.inf, -np.inf], np.nan)
+            else:
+                per_turn_df["efficiency_ratio"] = np.nan
+            per_turn_df["ttft_p95_s"] = (
+                per_turn_df["ttft_p95"] / 1000
+                if "ttft_p95" in per_turn_df.columns
+                else np.nan
+            )
+            per_turn_df["ttft_median_s"] = (
+                per_turn_df["ttft_median"] / 1000
+                if "ttft_median" in per_turn_df.columns
+                else np.nan
+            )
+            # Mirror the same normalizations applied to df below so _apply_filters
+            # types match the sidebar multiselect values (which are sourced from df).
+            per_turn_df["turns"] = (
+                per_turn_df.get("turns", pd.Series(1, index=per_turn_df.index))
+                .fillna(1)
+                .astype(int)
+            )
+            per_turn_df["prefix_tokens"] = normalize_int_string_series(
+                per_turn_df.get("prefix_tokens", pd.Series("", index=per_turn_df.index))
+            )
+            per_turn_df["prefix_count"] = normalize_int_string_series(
+                per_turn_df.get("prefix_count", pd.Series("", index=per_turn_df.index))
+            )
+            per_turn_df["spec_decoding"] = (
+                per_turn_df.get("spec_decoding", pd.Series("", index=per_turn_df.index))
+                .fillna("")
+                .astype(str)
+            )
+            per_turn_df["prefix_caching"] = (
+                per_turn_df.get(
+                    "prefix_caching", pd.Series("", index=per_turn_df.index)
+                )
+                .fillna("")
+                .astype(str)
+                .replace("no", "")
+            )
+        df = df[df["turn_index"].isna() | (_ti == "") | (_ti == "nan")].copy()
+    else:
+        per_turn_df = pd.DataFrame()
 
-        return df
+    if "turns" not in df.columns:
+        df["turns"] = 1
+    df["turns"] = df["turns"].fillna(1).astype(int)
+
+    if "prefix_tokens" not in df.columns:
+        df["prefix_tokens"] = ""
+    df["prefix_tokens"] = normalize_int_string_series(df["prefix_tokens"])
+
+    if "prefix_count" not in df.columns:
+        df["prefix_count"] = ""
+    df["prefix_count"] = normalize_int_string_series(df["prefix_count"])
+
+    if "request_type" not in df.columns:
+        df["request_type"] = ""
+    df["request_type"] = df["request_type"].fillna("").astype(str)
+
+    df["error_rate"] = (
+        df["errored_requests"]
+        / (df["successful_requests"] + df["errored_requests"])
+        * 100
+    )
+    df["error_rate"] = df["error_rate"].fillna(0)
+
+    df["efficiency_ratio"] = df["output_tok/sec"] / df["TP"]
+
+    # Convert TTFT from milliseconds to seconds for display
+    if "ttft_p95" in df.columns:
+        df["ttft_p95_s"] = df["ttft_p95"] / 1000
+    else:
+        df["ttft_p95_s"] = np.nan
+    if "ttft_median" in df.columns:
+        df["ttft_median_s"] = df["ttft_median"] / 1000
+    else:
+        df["ttft_median_s"] = np.nan
+
+    return df, per_turn_df
+
+
+@st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
+def _preprocess_rhaiis_cached(
+    version_token: str, _raw_df: pd.DataFrame
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Preprocess RHAIIS aggregate and per-turn frames once per effective version."""
+    return _preprocess_rhaiis_data(_raw_df)
+
+
+def load_prepared_rhaiis_data(
+    file_path: str,
+) -> tuple[Optional[pd.DataFrame], pd.DataFrame]:
+    """Load preprocessed RHAIIS aggregate and per-turn DataFrames from S3 or local CSV."""
+    try:
+        raw_df, version_token = load_raw_dataset("rhaiis", file_path)
+        return cast(
+            tuple[Optional[pd.DataFrame], pd.DataFrame],
+            _preprocess_rhaiis_cached(version_token, raw_df),
+        )
     except FileNotFoundError:
         st.error(
             f"Error: The data file was not found at '{file_path}'. Please make sure the file exists."
         )
-        return None
+        return None, pd.DataFrame()
     except Exception as e:
         st.error(f"Error loading data from '{file_path}': {str(e)}")
-        return None
+        return None, pd.DataFrame()
+
+
+def load_data(file_path, cache_key=None):
+    """Load and preprocess performance data from CSV file or S3.
+
+    If S3_BUCKET environment variable is set, data is loaded from S3 using
+    ETag-based cache invalidation. Otherwise, falls back to local file system.
+
+    Args:
+        file_path: Path to the CSV file to load (used as fallback or S3 key).
+        cache_key: Deprecated optional cache key retained for backwards compatibility.
+
+    Returns:
+        DataFrame with loaded and processed data, or None if error occurs.
+    """
+    prepared_df, _ = load_prepared_rhaiis_data(file_path)
+    return prepared_df
 
 
 def geometric_mean(values):
@@ -5753,17 +5854,8 @@ def load_pareto_data(csv_file_path, preloaded_df=None):
     try:
         if preloaded_df is not None:
             df = preloaded_df
-        elif S3_BUCKET:
-            try:
-                df = read_csv_from_s3(S3_BUCKET, S3_KEY, S3_REGION)
-                logger.info(f"Pareto data loaded from S3: s3://{S3_BUCKET}/{S3_KEY}")
-            except Exception as s3_error:
-                logger.warning(
-                    f"S3 load failed ({s3_error}), falling back to local file"
-                )
-                df = pd.read_csv(csv_file_path)
         else:
-            df = pd.read_csv(csv_file_path)
+            df, _ = load_raw_dataset("rhaiis", csv_file_path)
 
         return _prepare_pareto_points(df)
 
@@ -12651,17 +12743,16 @@ if OMNI_AVAILABLE and selected_view == "Omni Dashboard":
 # Otherwise, continue with RHAIIS dashboard
 DATA_FILE = "consolidated_dashboard.csv"
 
-cache_key = str(int(time.time() // 300))  # Updates every 5 minutes
-df = load_data(DATA_FILE, cache_key=cache_key)
+df, per_turn_df = load_prepared_rhaiis_data(DATA_FILE)
 
 
 def main():
     """Main application function that orchestrates all components."""
-    global df
+    global df, per_turn_df
 
     if df is None:
         st.warning("⚠️ Data was None, attempting to reload...")
-        df = load_data(DATA_FILE, cache_key=cache_key)
+        df, per_turn_df = load_prepared_rhaiis_data(DATA_FILE)
         if df is None:
             st.info(
                 "Add consolidated_dashboard.csv to the repository root or configure "
@@ -13063,152 +13154,6 @@ def main():
                 url_spec_decoding,
                 url_prefix_caching,
             )
-
-    df["profile"] = assign_profile_vectorized(df)
-
-    # Override profile for multiturn data (turns > 1)
-    if "turns" in df.columns:
-        df.loc[df["turns"].fillna(1).astype(int) > 1, "profile"] = "Multi-turn"
-
-    df["custom_isl_osl"] = np.where(
-        df["profile"] == "Custom ISL/OSL",
-        df["prompt toks"].astype(int).astype(str)
-        + "/"
-        + df["output toks"].astype(int).astype(str),
-        "",
-    )
-
-    df["multiturn_isl_osl"] = np.where(
-        df["profile"] == "Multi-turn",
-        df["prompt toks"].astype(int).astype(str)
-        + "/"
-        + df["output toks"].astype(int).astype(str),
-        "",
-    )
-
-    if "dataset" not in df.columns:
-        df["dataset"] = ""
-    if "spec_decoding" not in df.columns:
-        df["spec_decoding"] = ""
-    df["dataset"] = df["dataset"].fillna("").astype(str)
-    df["spec_decoding"] = df["spec_decoding"].fillna("").astype(str)
-    if "prefix_caching" not in df.columns:
-        df["prefix_caching"] = ""
-    df["prefix_caching"] = df["prefix_caching"].fillna("").astype(str)
-    df["prefix_caching"] = df["prefix_caching"].replace("", "no")
-
-    # Shared normalizer for numeric-string columns (prefix_tokens, prefix_count)
-    # used by both the per_turn_df and df preprocessing paths below.
-    def _str_norm(v):
-        return str(int(float(v))) if v != "" and str(v) not in ("", "nan") else ""
-
-    if "turn_index" in df.columns:
-        _ti = df["turn_index"].astype(str).str.strip()
-        per_turn_df = df[df["turn_index"].notna() & (_ti != "") & (_ti != "nan")].copy()
-        if not per_turn_df.empty:
-            per_turn_df["turn_index"] = pd.to_numeric(
-                per_turn_df["turn_index"], errors="coerce"
-            )
-            per_turn_df = per_turn_df[per_turn_df["turn_index"].notna()].copy()
-            per_turn_df["turn_index"] = per_turn_df["turn_index"].astype(int)
-            if (
-                "errored_requests" in per_turn_df.columns
-                and "successful_requests" in per_turn_df.columns
-            ):
-                per_turn_df["error_rate"] = (
-                    per_turn_df["errored_requests"]
-                    / (
-                        per_turn_df["successful_requests"]
-                        + per_turn_df["errored_requests"]
-                    )
-                    * 100
-                ).fillna(0)
-            else:
-                per_turn_df["error_rate"] = np.nan
-            if "output_tok/sec" in per_turn_df.columns and "TP" in per_turn_df.columns:
-                per_turn_df["efficiency_ratio"] = (
-                    per_turn_df["output_tok/sec"] / per_turn_df["TP"]
-                ).replace([np.inf, -np.inf], np.nan)
-            else:
-                per_turn_df["efficiency_ratio"] = np.nan
-            per_turn_df["ttft_p95_s"] = (
-                per_turn_df["ttft_p95"] / 1000
-                if "ttft_p95" in per_turn_df.columns
-                else np.nan
-            )
-            per_turn_df["ttft_median_s"] = (
-                per_turn_df["ttft_median"] / 1000
-                if "ttft_median" in per_turn_df.columns
-                else np.nan
-            )
-            # Mirror the same normalizations applied to df below so _apply_filters
-            # types match the sidebar multiselect values (which are sourced from df).
-            per_turn_df["turns"] = (
-                per_turn_df.get("turns", pd.Series(1, index=per_turn_df.index))
-                .fillna(1)
-                .astype(int)
-            )
-            per_turn_df["prefix_tokens"] = (
-                per_turn_df.get("prefix_tokens", pd.Series("", index=per_turn_df.index))
-                .fillna("")
-                .apply(_str_norm)
-            )
-            per_turn_df["prefix_count"] = (
-                per_turn_df.get("prefix_count", pd.Series("", index=per_turn_df.index))
-                .fillna("")
-                .apply(_str_norm)
-            )
-            per_turn_df["spec_decoding"] = (
-                per_turn_df.get("spec_decoding", pd.Series("", index=per_turn_df.index))
-                .fillna("")
-                .astype(str)
-            )
-            per_turn_df["prefix_caching"] = (
-                per_turn_df.get(
-                    "prefix_caching", pd.Series("", index=per_turn_df.index)
-                )
-                .fillna("")
-                .astype(str)
-                .replace("no", "")
-            )
-        df = df[df["turn_index"].isna() | (_ti == "") | (_ti == "nan")].copy()
-    else:
-        per_turn_df = pd.DataFrame()
-
-    if "turns" not in df.columns:
-        df["turns"] = 1
-    df["turns"] = df["turns"].fillna(1).astype(int)
-
-    if "prefix_tokens" not in df.columns:
-        df["prefix_tokens"] = ""
-    df["prefix_tokens"] = df["prefix_tokens"].fillna("").apply(_str_norm)
-
-    if "prefix_count" not in df.columns:
-        df["prefix_count"] = ""
-    df["prefix_count"] = df["prefix_count"].fillna("").apply(_str_norm)
-
-    if "request_type" not in df.columns:
-        df["request_type"] = ""
-    df["request_type"] = df["request_type"].fillna("").astype(str)
-
-    df["error_rate"] = (
-        df["errored_requests"]
-        / (df["successful_requests"] + df["errored_requests"])
-        * 100
-    )
-    df["error_rate"] = df["error_rate"].fillna(0)
-
-    df["efficiency_ratio"] = df["output_tok/sec"] / df["TP"]
-
-    # Convert TTFT from milliseconds to seconds for display
-    if "ttft_p95" in df.columns:
-        df["ttft_p95_s"] = df["ttft_p95"] / 1000
-    else:
-        df["ttft_p95_s"] = np.nan
-    if "ttft_median" in df.columns:
-        df["ttft_median_s"] = df["ttft_median"] / 1000
-    else:
-        df["ttft_median_s"] = np.nan
 
     if "url_filters_loaded" not in st.session_state:
         st.session_state.url_filters_loaded = True

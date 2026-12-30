@@ -19,7 +19,7 @@ dependencies = [
 
 # Package discovery configuration
 [tool.setuptools]
-py-modules = ["dashboard", "dashboard_styles", "dashboard_taxonomy"]
+py-modules = ["dashboard", "dashboard_styles", "dashboard_taxonomy", "data_store"]
 
 [tool.setuptools.packages.find]
 where = ["."]
