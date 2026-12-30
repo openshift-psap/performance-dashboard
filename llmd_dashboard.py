@@ -2934,7 +2934,7 @@ def _compute_llmd_overview_data_cached(
 
 
 @st.fragment
-def render_llmd_overview_section(df, version_token=""):
+def render_llmd_overview_section(df, version_token=None):
     """Render the Overview page for the LLM-D dashboard."""
     header_col, _spacer, dropdown_col = st.columns([2, 5, 3])
     with header_col:
