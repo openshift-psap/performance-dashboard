@@ -312,6 +312,7 @@ def render_cpu_filters(df: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
 # ---------------------------------------------------------------------------
 
 
+@st.fragment
 def render_performance_plots_section(filtered_df, use_expander=True):
     """Render performance plots section for vLLM CPU dashboard."""
     if use_expander:
@@ -671,6 +672,7 @@ def render_compare_versions_section(df, use_expander=True):
 # ---------------------------------------------------------------------------
 
 
+@st.fragment
 def render_runtime_configs_section(filtered_df, use_expander=True):
     """Render runtime server configs section for vLLM CPU dashboard."""
     if use_expander:
@@ -765,6 +767,7 @@ def render_runtime_configs_section(filtered_df, use_expander=True):
 # ---------------------------------------------------------------------------
 
 
+@st.fragment
 def render_filtered_data_section(filtered_df, use_expander=True):
     """Render filtered data table section for vLLM CPU dashboard."""
     if use_expander:
@@ -967,8 +970,11 @@ def render_cpu_dashboard(cpu_csv_path: str):
         filtered_df, filter_selections = render_cpu_filters(df)
         st.markdown("---")
     else:
-        filtered_df = df.copy()
+        filtered_df = df
         filter_selections = {}
+
+    def _select_cpu_section(target_section: str) -> None:
+        st.session_state.cpu_active_section = target_section
 
     # Sidebar navigation
     with st.sidebar:
@@ -985,14 +991,14 @@ def render_cpu_dashboard(cpu_csv_path: str):
                 btn_type: Literal["primary", "secondary"] = (
                     "primary" if is_active else "secondary"
                 )
-                if st.button(
+                st.button(
                     section_name,
                     key=f"cpu_nav_{section_name}",
                     use_container_width=True,
                     type=btn_type,
-                ):
-                    st.session_state.cpu_active_section = section_name
-                    st.rerun()
+                    on_click=_select_cpu_section,
+                    args=(section_name,),
+                )
 
     # Render selected section
     if not filtered_df.empty:

@@ -152,15 +152,10 @@ def _is_b200_nm_run(run_name):
     return upper.startswith("B200-B200-") or upper.startswith("B200_B200-")
 
 
-def create_grafana_link(row):
-    """Create the same cluster- and date-aware Grafana link used by Filtered Data."""
-    start_time = row.get("guidellm_start_time_ms")
-    end_time = row.get("guidellm_end_time_ms")
-    uuid = row.get("uuid")
-    accelerator = row.get("accelerator", "")
-    run_name = row.get("run", "")
-    version = row.get("version", "")
-
+def _build_grafana_link_values(
+    start_time, end_time, uuid, accelerator, run_name, version
+):
+    """Build a Grafana URL from scalar field values without Series overhead."""
     if not all(_has_value(value) for value in (start_time, end_time, uuid)):
         return None
 
@@ -213,15 +208,25 @@ def create_grafana_link(row):
     )
 
 
-def create_mlflow_link(row, base_url, workspace):
-    """Create a link to a tracked MLflow run when both IDs are available."""
-    run_id = row.get("mlflow_run_id")
-    experiment_id = row.get("mlflow_experiment_id")
-    if not _has_value(run_id) or not _has_value(experiment_id):
+def create_grafana_link(row):
+    """Create the same cluster- and date-aware Grafana link used by Filtered Data."""
+    return _build_grafana_link_values(
+        row.get("guidellm_start_time_ms"),
+        row.get("guidellm_end_time_ms"),
+        row.get("uuid"),
+        row.get("accelerator", ""),
+        row.get("run", ""),
+        row.get("version", ""),
+    )
+
+
+def _build_mlflow_link_values(run_id, experiment_id, base_url, workspace):
+    """Build an MLflow URL from scalar field values without Series overhead."""
+    if not base_url or not _has_value(run_id) or not _has_value(experiment_id):
         return None
 
     exp_id = _as_int(experiment_id)
-    if exp_id is None or not base_url:
+    if exp_id is None:
         return None
     return (
         f"{base_url}/#/experiments/{exp_id}"
@@ -229,15 +234,52 @@ def create_mlflow_link(row, base_url, workspace):
     )
 
 
+def create_mlflow_link(row, base_url, workspace):
+    """Create a link to a tracked MLflow run when both IDs are available."""
+    return _build_mlflow_link_values(
+        row.get("mlflow_run_id"),
+        row.get("mlflow_experiment_id"),
+        base_url,
+        workspace,
+    )
+
+
 def add_observability_links(dataframe, mlflow_base_url, mlflow_workspace):
     """Return a copy with Grafana and MLflow link columns added."""
     linked_dataframe = dataframe.copy()
-    linked_dataframe["grafana_metrics_link"] = linked_dataframe.apply(
-        create_grafana_link, axis=1
-    )
-    linked_dataframe["mlflow_link"] = linked_dataframe.apply(
-        lambda row: create_mlflow_link(row, mlflow_base_url, mlflow_workspace), axis=1
-    )
+    row_count = len(linked_dataframe)
+    if row_count == 0:
+        linked_dataframe["grafana_metrics_link"] = pd.Series(dtype="object")
+        linked_dataframe["mlflow_link"] = pd.Series(dtype="object")
+        return linked_dataframe
+
+    def _col_values(name, default=None):
+        if name in linked_dataframe.columns:
+            return linked_dataframe[name].tolist()
+        return [default] * row_count
+
+    starts = _col_values("guidellm_start_time_ms")
+    ends = _col_values("guidellm_end_time_ms")
+    uuids = _col_values("uuid")
+    accels = _col_values("accelerator", "")
+    runs = _col_values("run", "")
+    versions = _col_values("version", "")
+
+    linked_dataframe["grafana_metrics_link"] = [
+        _build_grafana_link_values(s, e, u, a, r, v)
+        for s, e, u, a, r, v in zip(starts, ends, uuids, accels, runs, versions)
+    ]
+
+    if mlflow_base_url:
+        run_ids = _col_values("mlflow_run_id")
+        exp_ids = _col_values("mlflow_experiment_id")
+        linked_dataframe["mlflow_link"] = [
+            _build_mlflow_link_values(rid, eid, mlflow_base_url, mlflow_workspace)
+            for rid, eid in zip(run_ids, exp_ids)
+        ]
+    else:
+        linked_dataframe["mlflow_link"] = [None] * row_count
+
     return linked_dataframe
 
 

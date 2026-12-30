@@ -6,12 +6,14 @@ across different models, versions, and hardware configurations.
 
 import base64
 import contextlib
+import functools
 import hashlib
 import html
 import json
 import logging
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Optional, cast
 
@@ -305,6 +307,7 @@ def get_csv_source() -> str:
     return get_data_source()
 
 
+@functools.lru_cache(maxsize=1)
 def get_logo_base64():
     """Load and encode the Red Hat logo as base64.
 
@@ -462,6 +465,9 @@ def _preprocess_rhaiis_data(raw_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Data
     df["error_rate"] = df["error_rate"].fillna(0)
 
     df["efficiency_ratio"] = df["output_tok/sec"] / df["TP"]
+    df["model_short"] = (
+        df["model"].fillna("Unknown").astype(str).str.rsplit("/", n=1).str[-1]
+    )
 
     # Convert TTFT from milliseconds to seconds for display
     if "ttft_p95" in df.columns:
@@ -484,24 +490,33 @@ def _preprocess_rhaiis_cached(
     return _preprocess_rhaiis_data(_raw_df)
 
 
-def load_prepared_rhaiis_data(
+def load_prepared_rhaiis_bundle(
     file_path: str,
-) -> tuple[Optional[pd.DataFrame], pd.DataFrame]:
-    """Load preprocessed RHAIIS aggregate and per-turn DataFrames from S3 or local CSV."""
+) -> tuple[Optional[pd.DataFrame], pd.DataFrame, str]:
+    """Load preprocessed RHAIIS frames along with their effective version token."""
     try:
         raw_df, version_token = load_raw_dataset("rhaiis", file_path)
-        return cast(
-            tuple[Optional[pd.DataFrame], pd.DataFrame],
+        prepared_df, per_turn = cast(
+            tuple[pd.DataFrame, pd.DataFrame],
             _preprocess_rhaiis_cached(version_token, raw_df),
         )
+        return prepared_df, per_turn, version_token
     except FileNotFoundError:
         st.error(
             f"Error: The data file was not found at '{file_path}'. Please make sure the file exists."
         )
-        return None, pd.DataFrame()
+        return None, pd.DataFrame(), ""
     except Exception as e:
         st.error(f"Error loading data from '{file_path}': {str(e)}")
-        return None, pd.DataFrame()
+        return None, pd.DataFrame(), ""
+
+
+def load_prepared_rhaiis_data(
+    file_path: str,
+) -> tuple[Optional[pd.DataFrame], pd.DataFrame]:
+    """Load preprocessed RHAIIS aggregate and per-turn DataFrames from S3 or local CSV."""
+    prepared_df, per_turn, _ = load_prepared_rhaiis_bundle(file_path)
+    return prepared_df, per_turn
 
 
 def load_data(file_path, cache_key=None):
@@ -2867,8 +2882,27 @@ def render_competitive_analysis_section(df):
             st.markdown("---")
 
 
+@st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
+def _compute_overview_data_cached(
+    version_token: str,
+    _df: pd.DataFrame,
+    current: str,
+    previous: str,
+    upstream: Optional[str],
+    additional: tuple[str, ...],
+):
+    """Cache Overview aggregation per data version and release selection."""
+    return _compute_overview_data(
+        _df,
+        current=current,
+        previous=previous,
+        upstream=upstream,
+        additional=list(additional),
+    )
+
+
 @st.fragment
-def render_overview_section(df):
+def render_overview_section(df, version_token=""):
     """Render the Overview page — executive summary of the latest release."""
     available_pairs = _available_overview_pairs(df)
     if not available_pairs:
@@ -2908,13 +2942,23 @@ def render_overview_section(df):
         f"Executive summary comparing **{ov_current}** against **{ov_previous}** (previous release)."
     )
 
-    data = _compute_overview_data(
-        df,
-        current=ov_current,
-        previous=ov_previous,
-        upstream=ov_upstream,
-        additional=ov_additional,
-    )
+    if version_token:
+        data = _compute_overview_data_cached(
+            version_token,
+            df,
+            current=ov_current,
+            previous=ov_previous,
+            upstream=ov_upstream,
+            additional=tuple(ov_additional or ()),
+        )
+    else:
+        data = _compute_overview_data(
+            df,
+            current=ov_current,
+            previous=ov_previous,
+            upstream=ov_upstream,
+            additional=ov_additional,
+        )
     if data["total_cmp"] == 0:
         st.info(
             "No matching benchmark configurations with comparable throughput were "
@@ -4784,9 +4828,14 @@ def render_performance_plots_section(filtered_df, per_turn_df=None, use_expander
         )
 
         filtered_df = filtered_df.copy()
-        filtered_df["model_short"] = filtered_df["model"].apply(
-            lambda x: x.split("/")[-1] if pd.notna(x) else "Unknown"
-        )
+        if "model_short" not in filtered_df.columns:
+            filtered_df["model_short"] = (
+                filtered_df["model"]
+                .fillna("Unknown")
+                .astype(str)
+                .str.rsplit("/", n=1)
+                .str[-1]
+            )
         filtered_df["run_identifier"] = (
             filtered_df["accelerator"]
             + " | "
@@ -5387,9 +5436,22 @@ def _sync_pareto_url():
         st.query_params.update(updates)
 
 
-def render_pareto_plots_section(preloaded_df=None, use_expander=True):
+@st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
+def _prepare_pareto_points_cached(
+    version_token: str, _df: pd.DataFrame
+) -> pd.DataFrame:
+    """Cache Pareto point derivation per effective dataset version token."""
+    return cast(pd.DataFrame, _prepare_pareto_points(_df))
+
+
+def render_pareto_plots_section(preloaded_df=None, use_expander=True, version_token=""):
     """Prepare the data once before entering the interactive Pareto fragment."""
-    points = load_pareto_data("consolidated_dashboard.csv", preloaded_df=preloaded_df)
+    if preloaded_df is not None and version_token:
+        points = _prepare_pareto_points_cached(version_token, preloaded_df)
+    else:
+        points = load_pareto_data(
+            "consolidated_dashboard.csv", preloaded_df=preloaded_df
+        )
     _render_pareto_plots(points, use_expander)
 
 
@@ -7615,7 +7677,11 @@ def render_compare_versions_summary_section(df, use_expander=True):
             filtered_data = add_observability_links(
                 filtered_data, MLFLOW_BASE_URL, MLFLOW_WORKSPACE
             )
-            for internal_column in ("mlflow_run_id", "mlflow_experiment_id"):
+            for internal_column in (
+                "mlflow_run_id",
+                "mlflow_experiment_id",
+                "model_short",
+            ):
                 if internal_column in filtered_data.columns:
                     filtered_data = filtered_data.drop(columns=[internal_column])
 
@@ -7695,6 +7761,7 @@ def render_compare_versions_summary_section(df, use_expander=True):
                 file_name="compare_versions_filtered_data.csv",
                 mime="text/csv",
                 key="compare_versions_filtered_data_csv_download",
+                on_click="ignore",
             )
         else:
             st.info("No comparison data available for the selected filters.")
@@ -11307,6 +11374,7 @@ def render_view_logs_section(filtered_df, use_expander=True):
                                 mime="text/plain",
                                 key="download_log_btn",
                                 use_container_width=True,
+                                on_click="ignore",
                             )
                             st.markdown("</div>", unsafe_allow_html=True)
                     else:
@@ -11328,6 +11396,7 @@ def render_view_logs_section(filtered_df, use_expander=True):
                             mime="text/plain",
                             key="download_log_full_btn",
                             use_container_width=True,
+                            on_click="ignore",
                         )
                         st.markdown("</div>", unsafe_allow_html=True)
                 else:
@@ -11383,24 +11452,27 @@ def render_filtered_data_section(filtered_df, per_turn_df=None, use_expander=Tru
         display_filtered_df.insert(0, "Row #", range(1, len(display_filtered_df) + 1))
 
         # Add Run Date column from guidellm_start_time_ms (epoch milliseconds)
-        def convert_epoch_to_date(row):
-            """Convert epoch milliseconds to date string."""
-            start_time = row.get("guidellm_start_time_ms")
-            if pd.notna(start_time) and start_time != "":
-                try:
-                    # Convert milliseconds to seconds and create datetime
-                    from datetime import datetime
-
-                    timestamp_sec = int(start_time) / 1000
-                    dt = datetime.fromtimestamp(timestamp_sec)
-                    return dt.strftime("%Y-%m-%d")
-                except (ValueError, TypeError, OSError):
-                    return None
-            return None
-
-        display_filtered_df["Run Date"] = display_filtered_df.apply(
-            convert_epoch_to_date, axis=1
-        )
+        if "guidellm_start_time_ms" in display_filtered_df.columns:
+            _start_ms = pd.to_numeric(
+                display_filtered_df["guidellm_start_time_ms"], errors="coerce"
+            )
+            _local_tz = datetime.now().astimezone().tzinfo
+            _parsed_dates = pd.to_datetime(
+                _start_ms, unit="ms", utc=True, errors="coerce"
+            )
+            _run_dates = pd.Series(
+                None, index=display_filtered_df.index, dtype="object"
+            )
+            _valid_dates = _parsed_dates.notna()
+            if _valid_dates.any():
+                _run_dates.loc[_valid_dates] = (
+                    _parsed_dates.loc[_valid_dates]
+                    .dt.tz_convert(_local_tz)
+                    .dt.strftime("%Y-%m-%d")
+                )
+            display_filtered_df["Run Date"] = _run_dates
+        else:
+            display_filtered_df["Run Date"] = None
 
         # Use the shared link builder also used by Compare Versions.
         display_filtered_df = add_observability_links(
@@ -11415,6 +11487,7 @@ def render_filtered_data_section(filtered_df, per_turn_df=None, use_expander=Tru
             "multiturn_isl_osl",
             "mlflow_run_id",
             "mlflow_experiment_id",
+            "model_short",
         ):
             if _drop_col in display_filtered_df.columns:
                 display_filtered_df = display_filtered_df.drop(columns=[_drop_col])
@@ -11895,16 +11968,16 @@ if CPU_AVAILABLE and selected_view == "vLLM CPU Dashboard":
 # Otherwise, continue with RHAIIS dashboard
 DATA_FILE = "consolidated_dashboard.csv"
 
-df, per_turn_df = load_prepared_rhaiis_data(DATA_FILE)
+df, per_turn_df, data_version_token = load_prepared_rhaiis_bundle(DATA_FILE)
 
 
 def main():
     """Main application function that orchestrates all components."""
-    global df, per_turn_df
+    global df, per_turn_df, data_version_token
 
     if df is None:
         st.warning("⚠️ Data was None, attempting to reload...")
-        df, per_turn_df = load_prepared_rhaiis_data(DATA_FILE)
+        df, per_turn_df, data_version_token = load_prepared_rhaiis_bundle(DATA_FILE)
 
     if df is not None:
         SECTION_TO_SLUG = {
@@ -12398,7 +12471,7 @@ def main():
         selected_models = st.session_state.get("_persisted_models", [])
         selected_versions = st.session_state.get("_persisted_versions", [])
         selected_tp = st.session_state.get("_persisted_tp", [])
-        filtered_df = df.copy()
+        filtered_df = df
 
     if _show_global_filters:
         st.subheader("Filter Your Data")
@@ -13269,15 +13342,17 @@ def main():
                 key=prev_tp_key,
             )
 
-            if st.button(
-                "⚙️ Advanced Filters",
-                help="Show/hide DP size filter",
-                use_container_width=True,
-            ):
+            def _toggle_advanced_filters() -> None:
                 st.session_state.show_advanced_filters = not st.session_state.get(
                     "show_advanced_filters", False
                 )
-                st.rerun()
+
+            st.button(
+                "⚙️ Advanced Filters",
+                help="Show/hide DP size filter",
+                use_container_width=True,
+                on_click=_toggle_advanced_filters,
+            )
 
             # Update tracking variables with current selection
             st.session_state[tracking_key] = selected_models
@@ -13493,6 +13568,9 @@ def main():
             current_section = section_list[0]
         st.session_state.active_section = current_section
 
+        def _select_nav_section(target_section: str) -> None:
+            st.session_state.active_section = target_section
+
         # Render grouped sidebar navigation
         with st.sidebar:
             for group_name, group_sections in SECTION_GROUPS:
@@ -13506,19 +13584,19 @@ def main():
                 for section_name in visible:
                     is_active = section_name == current_section
                     btn_type = "primary" if is_active else "secondary"
-                    if st.button(
+                    st.button(
                         section_name,
                         key=f"nav_{section_name}",
                         use_container_width=True,
                         type=btn_type,
-                    ):
-                        st.session_state.active_section = section_name
-                        st.rerun()
+                        on_click=_select_nav_section,
+                        args=(section_name,),
+                    )
 
         def _render_selected_section(sel):
             """Render the currently selected section content."""
             if sel == "🏠 Overview":
-                render_overview_section(df)
+                render_overview_section(df, version_token=data_version_token)
             elif sel == "🔍 Competitive Analysis":
                 render_competitive_analysis_section(df)
             elif sel == "📊 Performance Plots":
@@ -13530,7 +13608,11 @@ def main():
                     selected_profile, use_expander=False
                 )
             elif sel == "🔄 Pareto Tradeoff Analysis":
-                render_pareto_plots_section(preloaded_df=df, use_expander=False)
+                render_pareto_plots_section(
+                    preloaded_df=df,
+                    use_expander=False,
+                    version_token=data_version_token,
+                )
             elif sel == "🏆 Model Performance Comparison":
                 render_model_performance_comparison_section(
                     filtered_df, accelerator_color_map, use_expander=False
