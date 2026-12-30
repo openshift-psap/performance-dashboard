@@ -1,0 +1,91 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudbeaver
+  namespace: perf-aidashboard
+  labels:
+    app: cloudbeaver
+    app.kubernetes.io/name: cloudbeaver
+    app.kubernetes.io/component: db-admin
+    app.kubernetes.io/part-of: perf-aidashboard
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: cloudbeaver
+  template:
+    metadata:
+      labels:
+        app: cloudbeaver
+        app.kubernetes.io/name: cloudbeaver
+        app.kubernetes.io/component: db-admin
+        app.kubernetes.io/part-of: perf-aidashboard
+    spec:
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: cloudbeaver
+          image: docker.io/dbeaver/cloudbeaver:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8978
+              protocol: TCP
+          env:
+            - name: CB_SERVER_NAME
+              value: PSAP Performance Dashboard DB
+            - name: CB_SERVER_URL
+              value: https://cloudbeaver-perf-aidashboard.apps.ocp4.intlab.redhat.com
+            - name: CLOUDBEAVER_APP_ANONYMOUS_ACCESS_ENABLED
+              value: "false"
+            - name: CB_ADMIN_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: cloudbeaver-credentials
+                  key: CB_ADMIN_NAME
+            - name: CB_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: cloudbeaver-credentials
+                  key: CB_ADMIN_PASSWORD
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1536Mi
+          livenessProbe:
+            httpGet:
+              path: /status
+              port: 8978
+              scheme: HTTP
+            initialDelaySeconds: 45
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /status
+              port: 8978
+              scheme: HTTP
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: workspace
+              mountPath: /opt/cloudbeaver/workspace
+      terminationGracePeriodSeconds: 30
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: cloudbeaver-workspace

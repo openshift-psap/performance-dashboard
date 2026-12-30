@@ -1,0 +1,22 @@
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: cloudbeaver
+  namespace: perf-aidashboard
+  labels:
+    app: cloudbeaver
+    app.kubernetes.io/name: cloudbeaver
+    app.kubernetes.io/component: db-admin
+    app.kubernetes.io/part-of: perf-aidashboard
+spec:
+  host: cloudbeaver-perf-aidashboard.apps.ocp4.intlab.redhat.com
+  to:
+    kind: Service
+    name: cloudbeaver
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None

@@ -208,6 +208,7 @@ htmlcov/
 
 # Local cluster-specific OpenShift manifests; keep environment details out of the public repo.
 /deploy-staging/
+deploy/*.local.yaml
 *.orig
 
 # Data files (if sensitive)
