@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cloudbeaver-workspace
+  namespace: perf-aidashboard
+  labels:
+    app: cloudbeaver
+    app.kubernetes.io/name: cloudbeaver
+    app.kubernetes.io/component: db-admin
+    app.kubernetes.io/part-of: perf-aidashboard
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: lvms-vg-nvme
+  resources:
+    requests:
+      storage: 2Gi

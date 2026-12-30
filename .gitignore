@@ -201,6 +201,7 @@ htmlcov/
 
 # Local cluster-specific OpenShift manifests; keep environment details out of the public repo.
 /deploy-prod/
+deploy/*.local.yaml
 *.tmp
 *.bak
 *.orig
