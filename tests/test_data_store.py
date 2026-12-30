@@ -286,3 +286,155 @@ def test_rhaiis_dashboard_refreshes_local_fallback_when_s3_download_fails(
         assert not app2.exception
         models2 = next(m for m in app2.multiselect if "Model" in m.label).options
         assert sorted(models2) == ["fallback/model-v1", "fallback/model-v2"]
+
+
+def test_s3_recovery_after_download_failure_switches_from_local_fallback(
+    tmp_path, monkeypatch, sample_csv_data
+):
+    """When S3 HEAD succeeds, GET fails, and the next GET succeeds with the same ETag, S3 data is served."""
+    import llmd_dashboard
+
+    monkeypatch.setenv("S3_BUCKET", "test-bucket")
+    monkeypatch.setenv("S3_KEY_LLMD", "llmd.csv")
+    monkeypatch.setenv("S3_REGION", "us-east-1")
+
+    local_csv = tmp_path / "llmd.csv"
+    local_row = sample_csv_data.iloc[[0]].copy()
+    local_row["model"] = "local/fallback-model"
+    local_row.to_csv(local_csv, index=False)
+
+    s3_row = sample_csv_data.iloc[[0]].copy()
+    s3_row["model"] = "s3/recovered-model"
+    s3_bytes = s3_row.to_csv(index=False).encode("utf-8")
+
+    unchanged_head = {
+        "ETag": '"unchanged-etag"',
+        "LastModified": "2026-12-28T00:00:00Z",
+        "ContentLength": len(s3_bytes),
+    }
+
+    with (
+        patch("data_store.head_s3_object", return_value=unchanged_head),
+        patch(
+            "data_store.read_s3_object",
+            side_effect=[RuntimeError("transient GET failure"), s3_bytes],
+        ),
+    ):
+        df_fallback = llmd_dashboard.load_llmd_data(str(local_csv))
+        assert df_fallback is not None
+        assert df_fallback["model"].tolist() == ["local/fallback-model"]
+
+        # S3 recovers with the exact same ETag; prepared cache must not stay pinned to fallback.
+        df_recovered = llmd_dashboard.load_llmd_data(str(local_csv))
+        assert df_recovered is not None
+        assert df_recovered["model"].tolist() == ["s3/recovered-model"]
+
+
+def _install_fake_boto3(monkeypatch, client_factory):
+    """Register minimal stub boto3/botocore modules so S3 auth tests run without boto3."""
+    import sys
+    import types
+
+    unsigned_sentinel = object()
+    fake_boto3 = types.ModuleType("boto3")
+    fake_boto3.client = client_factory  # type: ignore[attr-defined]
+
+    fake_botocore = types.ModuleType("botocore")
+    fake_botocore.UNSIGNED = unsigned_sentinel  # type: ignore[attr-defined]
+
+    fake_botocore_config = types.ModuleType("botocore.config")
+
+    class _FakeConfig:
+        def __init__(self, signature_version=None):
+            self.signature_version = signature_version
+
+    fake_botocore_config.Config = _FakeConfig  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "boto3", fake_boto3)
+    monkeypatch.setitem(sys.modules, "botocore", fake_botocore)
+    monkeypatch.setitem(sys.modules, "botocore.config", fake_botocore_config)
+    return unsigned_sentinel
+
+
+def test_get_s3_client_preserves_env_session_token(monkeypatch):
+    """Temporary AWS environment credentials must retain AWS_SESSION_TOKEN."""
+    monkeypatch.delenv("S3_ANONYMOUS", raising=False)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "ASIAEXAMPLEKEY")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "secret-example")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "session-token-123")
+
+    captured: list[dict] = []
+
+    def fake_boto_client(service, **kwargs):
+        assert service == "s3"
+        captured.append(kwargs)
+        return object()
+
+    _install_fake_boto3(monkeypatch, fake_boto_client)
+
+    data_store.get_s3_client(region="us-east-1")
+    assert captured[-1] == {
+        "region_name": "us-east-1",
+        "aws_access_key_id": "ASIAEXAMPLEKEY",
+        "aws_secret_access_key": "secret-example",
+        "aws_session_token": "session-token-123",
+    }
+
+    # Explicit key/secret args without an explicit token should not inherit env's token.
+    data_store.get_s3_client(
+        region="us-east-1",
+        aws_access_key_id="AKIAEXPLICIT",
+        aws_secret_access_key="explicit-secret",
+    )
+    assert captured[-1] == {
+        "region_name": "us-east-1",
+        "aws_access_key_id": "AKIAEXPLICIT",
+        "aws_secret_access_key": "explicit-secret",
+    }
+
+
+def test_s3_client_construction_failure_falls_back_to_unsigned(monkeypatch):
+    """Credential discovery errors during boto3.client() should trigger unsigned fallback."""
+    import io
+
+    monkeypatch.delenv("S3_ANONYMOUS", raising=False)
+    monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)
+    monkeypatch.delenv("AWS_SECRET_ACCESS_KEY", raising=False)
+    monkeypatch.delenv("AWS_SESSION_TOKEN", raising=False)
+
+    class _FakeUnsignedClient:
+        def head_object(self, Bucket, Key):
+            assert Bucket == "public-bucket"
+            assert Key == "public.csv"
+            return {"ETag": '"pub-etag"', "ContentLength": 7}
+
+        def get_object(self, Bucket, Key):
+            assert Bucket == "public-bucket"
+            assert Key == "public.csv"
+            return {"Body": io.BytesIO(b"a,b\n1,2\n")}
+
+    calls: list[dict] = []
+    unsigned_sentinel = None
+
+    def fake_boto_client(service, **kwargs):
+        assert service == "s3"
+        calls.append(kwargs)
+        cfg = kwargs.get("config")
+        if cfg is not None and cfg.signature_version is unsigned_sentinel:
+            return _FakeUnsignedClient()
+        raise RuntimeError("ProxyConnectionError during credential discovery")
+
+    unsigned_sentinel = _install_fake_boto3(monkeypatch, fake_boto_client)
+
+    data = data_store.read_s3_object("public-bucket", "public.csv")
+    assert data == b"a,b\n1,2\n"
+    assert len(calls) == 2
+
+    # If unsigned attempt also fails, the exception must propagate.
+    def always_fail(service, **kwargs):
+        assert service == "s3"
+        raise RuntimeError("always fails")
+
+    _install_fake_boto3(monkeypatch, always_fail)
+    with pytest.raises(RuntimeError, match="always fails"):
+        data_store.read_s3_object("public-bucket", "public.csv")

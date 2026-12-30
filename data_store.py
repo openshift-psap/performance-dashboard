@@ -116,6 +116,7 @@ def _create_s3_client_and_head(
     key: str | None = None,
     aws_access_key_id: str | None = None,
     aws_secret_access_key: str | None = None,
+    aws_session_token: str | None = None,
     anonymous: bool | None = None,
     fetch_head: bool = False,
 ) -> tuple[Any, dict[str, Any] | None]:
@@ -130,15 +131,19 @@ def _create_s3_client_and_head(
         )
 
     use_anonymous = _env_is_truthy("S3_ANONYMOUS") if anonymous is None else anonymous
+    explicit_creds = aws_access_key_id is not None or aws_secret_access_key is not None
     access_key = (
-        aws_access_key_id
-        if aws_access_key_id is not None
-        else os.environ.get("AWS_ACCESS_KEY_ID")
+        aws_access_key_id if explicit_creds else os.environ.get("AWS_ACCESS_KEY_ID")
     )
     secret_key = (
         aws_secret_access_key
-        if aws_secret_access_key is not None
+        if explicit_creds
         else os.environ.get("AWS_SECRET_ACCESS_KEY")
+    )
+    session_token = (
+        aws_session_token
+        if aws_session_token is not None
+        else (None if explicit_creds else os.environ.get("AWS_SESSION_TOKEN"))
     )
 
     if use_anonymous:
@@ -155,12 +160,14 @@ def _create_s3_client_and_head(
         return client, head
 
     if access_key and secret_key:
-        client = boto3.client(
-            "s3",
-            region_name=region,
-            aws_access_key_id=access_key,
-            aws_secret_access_key=secret_key,
-        )
+        client_kwargs: dict[str, Any] = {
+            "region_name": region,
+            "aws_access_key_id": access_key,
+            "aws_secret_access_key": secret_key,
+        }
+        if session_token:
+            client_kwargs["aws_session_token"] = session_token
+        client = boto3.client("s3", **client_kwargs)
         head = (
             cast(dict[str, Any], client.head_object(Bucket=bucket, Key=key))
             if (fetch_head and bucket and key)
@@ -168,9 +175,9 @@ def _create_s3_client_and_head(
         )
         return client, head
 
-    client = boto3.client("s3", region_name=region)
     if bucket and key:
         try:
+            client = boto3.client("s3", region_name=region)
             head = cast(dict[str, Any], client.head_object(Bucket=bucket, Key=key))
             return client, head
         except Exception as err:
@@ -193,7 +200,7 @@ def _create_s3_client_and_head(
             )
             return client, head
 
-    return client, None
+    return boto3.client("s3", region_name=region), None
 
 
 def get_s3_client(
@@ -203,6 +210,7 @@ def get_s3_client(
     key: str | None = None,
     aws_access_key_id: str | None = None,
     aws_secret_access_key: str | None = None,
+    aws_session_token: str | None = None,
     anonymous: bool | None = None,
 ) -> Any:
     """Return a configured boto3 S3 client using explicit, IAM, or anonymous auth."""
@@ -212,6 +220,7 @@ def get_s3_client(
         key=key,
         aws_access_key_id=aws_access_key_id,
         aws_secret_access_key=aws_secret_access_key,
+        aws_session_token=aws_session_token,
         anonymous=anonymous,
         fetch_head=False,
     )
@@ -225,6 +234,7 @@ def head_s3_object(
     *,
     aws_access_key_id: str | None = None,
     aws_secret_access_key: str | None = None,
+    aws_session_token: str | None = None,
 ) -> dict[str, Any]:
     """Fetch S3 object metadata via ``head_object``."""
     _, head = _create_s3_client_and_head(
@@ -233,6 +243,7 @@ def head_s3_object(
         key=key,
         aws_access_key_id=aws_access_key_id,
         aws_secret_access_key=aws_secret_access_key,
+        aws_session_token=aws_session_token,
         fetch_head=True,
     )
     return head or {}
@@ -245,6 +256,7 @@ def read_s3_object(
     *,
     aws_access_key_id: str | None = None,
     aws_secret_access_key: str | None = None,
+    aws_session_token: str | None = None,
 ) -> bytes:
     """Read raw bytes for an S3 object using explicit, IAM, or anonymous auth."""
     client = get_s3_client(
@@ -253,6 +265,7 @@ def read_s3_object(
         key=key,
         aws_access_key_id=aws_access_key_id,
         aws_secret_access_key=aws_secret_access_key,
+        aws_session_token=aws_session_token,
     )
     response = client.get_object(Bucket=bucket, Key=key)
     return cast(bytes, response["Body"].read())
@@ -265,6 +278,7 @@ def read_csv_from_s3(
     *,
     aws_access_key_id: str | None = None,
     aws_secret_access_key: str | None = None,
+    aws_session_token: str | None = None,
 ) -> pd.DataFrame:
     """Read a CSV object from S3 into a DataFrame."""
     try:
@@ -274,6 +288,7 @@ def read_csv_from_s3(
             region,
             aws_access_key_id=aws_access_key_id,
             aws_secret_access_key=aws_secret_access_key,
+            aws_session_token=aws_session_token,
         )
         return pd.read_csv(io.BytesIO(raw_bytes), low_memory=False)
     except ImportError:
