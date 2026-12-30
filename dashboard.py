@@ -11,6 +11,7 @@ import hashlib
 import html
 import json
 import logging
+import math
 import os
 import sys
 from datetime import datetime
@@ -11454,25 +11455,27 @@ def render_filtered_data_section(filtered_df, per_turn_df=None, use_expander=Tru
         display_filtered_df.insert(0, "Row #", range(1, len(display_filtered_df) + 1))
 
         # Add Run Date column from guidellm_start_time_ms (epoch milliseconds)
+        def _epoch_ms_to_local_date(value):
+            """Convert an epoch-millisecond scalar to a local YYYY-MM-DD date string."""
+            if value is None or value == "" or pd.isna(value):
+                return None
+            try:
+                ms = float(value)
+                if not math.isfinite(ms):
+                    return None
+                return datetime.fromtimestamp(int(ms) / 1000).strftime("%Y-%m-%d")
+            except (ValueError, TypeError, OverflowError, OSError):
+                return None
+
         if "guidellm_start_time_ms" in display_filtered_df.columns:
-            _start_ms = pd.to_numeric(
-                display_filtered_df["guidellm_start_time_ms"], errors="coerce"
+            display_filtered_df["Run Date"] = pd.Series(
+                [
+                    _epoch_ms_to_local_date(value)
+                    for value in display_filtered_df["guidellm_start_time_ms"].tolist()
+                ],
+                index=display_filtered_df.index,
+                dtype="object",
             )
-            _local_tz = datetime.now().astimezone().tzinfo
-            _parsed_dates = pd.to_datetime(
-                _start_ms, unit="ms", utc=True, errors="coerce"
-            )
-            _run_dates = pd.Series(
-                None, index=display_filtered_df.index, dtype="object"
-            )
-            _valid_dates = _parsed_dates.notna()
-            if _valid_dates.any():
-                _run_dates.loc[_valid_dates] = (
-                    _parsed_dates.loc[_valid_dates]
-                    .dt.tz_convert(_local_tz)
-                    .dt.strftime("%Y-%m-%d")
-                )
-            display_filtered_df["Run Date"] = _run_dates
         else:
             display_filtered_df["Run Date"] = None
 

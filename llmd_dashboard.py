@@ -4122,6 +4122,10 @@ def render_performance_plots_section(filtered_df, use_expander=True):
             )
             y_axis = y_axis_options[y_axis_label]
 
+        with contextlib.suppress(Exception):
+            st.query_params["pp_x"] = x_axis_label
+            st.query_params["pp_y"] = y_axis_label
+
         # Add units to y-axis label for certain metrics
         y_axis_display_label = y_axis_label
         if y_axis == "ttft_p95_s":
