@@ -3058,7 +3058,7 @@ def _compute_overview_data_cached(
 
 
 @st.fragment
-def render_overview_section(df, version_token=""):
+def render_overview_section(df, version_token=None):
     """Render the Overview page — executive summary of the latest release."""
     available_versions = _available_overview_versions(
         _source_version_series(df).dropna().unique()
@@ -5971,7 +5971,9 @@ def _prepare_pareto_points_cached(
     return cast(pd.DataFrame, _prepare_pareto_points(_df))
 
 
-def render_pareto_plots_section(preloaded_df=None, use_expander=True, version_token=""):
+def render_pareto_plots_section(
+    preloaded_df=None, use_expander=True, version_token=None
+):
     """Prepare the data once before entering the interactive Pareto fragment."""
     if preloaded_df is not None and version_token:
         points = _prepare_pareto_points_cached(version_token, preloaded_df)

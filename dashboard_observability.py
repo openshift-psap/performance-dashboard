@@ -265,20 +265,30 @@ def add_observability_links(dataframe, mlflow_base_url, mlflow_workspace):
     runs = _col_values("run", "")
     versions = _col_values("version", "")
 
-    linked_dataframe["grafana_metrics_link"] = [
-        _build_grafana_link_values(s, e, u, a, r, v)
-        for s, e, u, a, r, v in zip(starts, ends, uuids, accels, runs, versions)
-    ]
+    linked_dataframe["grafana_metrics_link"] = pd.Series(
+        [
+            _build_grafana_link_values(s, e, u, a, r, v)
+            for s, e, u, a, r, v in zip(starts, ends, uuids, accels, runs, versions)
+        ],
+        index=linked_dataframe.index,
+        dtype="object",
+    )
 
     if mlflow_base_url:
         run_ids = _col_values("mlflow_run_id")
         exp_ids = _col_values("mlflow_experiment_id")
-        linked_dataframe["mlflow_link"] = [
+        mlflow_links = [
             _build_mlflow_link_values(rid, eid, mlflow_base_url, mlflow_workspace)
             for rid, eid in zip(run_ids, exp_ids)
         ]
     else:
-        linked_dataframe["mlflow_link"] = [None] * row_count
+        mlflow_links = [None] * row_count
+
+    linked_dataframe["mlflow_link"] = pd.Series(
+        mlflow_links,
+        index=linked_dataframe.index,
+        dtype="object",
+    )
 
     return linked_dataframe
 
