@@ -72,6 +72,31 @@ spec:
                 secretKeyRef:
                   name: aws-credentials
                   key: secret-access-key
+            # PostgreSQL Backend Configuration (opt-in; switch DATA_BACKEND to "postgres" when ready)
+            - name: DATA_BACKEND
+              value: "s3"
+            - name: POSTGRES_HOST
+              value: "postgresql.perf-aidashboard.svc"
+            - name: POSTGRES_PORT
+              value: "5432"
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: PROD_DB_NAME
+                  optional: true
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: PROD_DB_USER
+                  optional: true
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgresql-credentials
+                  key: PROD_DB_PASSWORD
+                  optional: true
 
           # Resource limits
           resources:
