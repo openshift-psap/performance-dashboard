@@ -1,0 +1,66 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgresql-init-scripts
+  namespace: perf-aidashboard
+  labels:
+    app: postgresql
+    app.kubernetes.io/name: postgresql
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: perf-aidashboard
+data:
+  50-init-dashboard-dbs.sh: |
+    #!/bin/bash
+    set -euo pipefail
+
+    PROD_DB="${PROD_DB_NAME:-perf_dashboard_prod}"
+    PROD_USER="${PROD_DB_USER:-perf_prod}"
+    STAGING_DB="${STAGING_DB_NAME:-perf_dashboard_staging}"
+    STAGING_USER="${STAGING_DB_USER:-perf_staging}"
+
+    echo "Ensuring PostgreSQL roles and databases (${PROD_DB}, ${STAGING_DB}) exist..."
+
+    psql -v ON_ERROR_STOP=1 -d postgres \
+      -v prod_db="${PROD_DB}" \
+      -v prod_user="${PROD_USER}" \
+      -v prod_pass="${PROD_DB_PASSWORD}" \
+      -v staging_db="${STAGING_DB}" \
+      -v staging_user="${STAGING_USER}" \
+      -v staging_pass="${STAGING_DB_PASSWORD}" <<-'EOSQL'
+      SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = :'prod_user')
+        THEN format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'prod_user', :'prod_pass')
+        ELSE format('CREATE ROLE %I WITH LOGIN PASSWORD %L', :'prod_user', :'prod_pass')
+      END \gexec
+
+      SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = :'staging_user')
+        THEN format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'staging_user', :'staging_pass')
+        ELSE format('CREATE ROLE %I WITH LOGIN PASSWORD %L', :'staging_user', :'staging_pass')
+      END \gexec
+
+      SELECT format('CREATE DATABASE %I OWNER %I', :'prod_db', :'prod_user')
+      WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = :'prod_db') \gexec
+
+      SELECT format('CREATE DATABASE %I OWNER %I', :'staging_db', :'staging_user')
+      WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = :'staging_db') \gexec
+
+      SELECT format('ALTER DATABASE %I OWNER TO %I', :'prod_db', :'prod_user') \gexec
+      SELECT format('ALTER DATABASE %I OWNER TO %I', :'staging_db', :'staging_user') \gexec
+
+      SELECT format('REVOKE ALL ON DATABASE %I FROM PUBLIC', :'prod_db') \gexec
+      SELECT format('REVOKE ALL ON DATABASE %I FROM PUBLIC', :'staging_db') \gexec
+
+      SELECT format('GRANT ALL PRIVILEGES ON DATABASE %I TO %I', :'prod_db', :'prod_user') \gexec
+      SELECT format('GRANT ALL PRIVILEGES ON DATABASE %I TO %I', :'staging_db', :'staging_user') \gexec
+    EOSQL
+
+    psql -v ON_ERROR_STOP=1 -d "${PROD_DB}" -v prod_user="${PROD_USER}" <<-'EOSQL'
+      SELECT format('ALTER SCHEMA public OWNER TO %I', :'prod_user') \gexec
+    EOSQL
+
+    psql -v ON_ERROR_STOP=1 -d "${STAGING_DB}" -v staging_user="${STAGING_USER}" <<-'EOSQL'
+      SELECT format('ALTER SCHEMA public OWNER TO %I', :'staging_user') \gexec
+    EOSQL
+
+    echo "PostgreSQL roles and databases configured."
