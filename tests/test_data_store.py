@@ -438,3 +438,277 @@ def test_s3_client_construction_failure_falls_back_to_unsigned(monkeypatch):
     _install_fake_boto3(monkeypatch, always_fail)
     with pytest.raises(RuntimeError, match="always fails"):
         data_store.read_s3_object("public-bucket", "public.csv")
+
+
+def _clear_postgres_env(monkeypatch):
+    for key in (
+        "DATA_BACKEND",
+        "POSTGRES_URL",
+        "DATABASE_URL",
+        "POSTGRES_HOST",
+        "POSTGRES_PORT",
+        "POSTGRES_DB",
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_SSLMODE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_requirements_includes_psycopg_binary():
+    reqs = (ROOT / "requirements.txt").read_text()
+    assert "psycopg[binary]" in reqs
+
+
+def test_resolve_postgres_config_and_data_source(monkeypatch):
+    _clear_postgres_env(monkeypatch)
+    monkeypatch.delenv("S3_BUCKET", raising=False)
+    assert data_store.resolve_postgres_config() is None
+    assert data_store.get_data_source() == "local"
+
+    monkeypatch.setenv("POSTGRES_HOST", "postgresql.perf-aidashboard.svc")
+    monkeypatch.setenv("POSTGRES_PORT", "5432")
+    monkeypatch.setenv("POSTGRES_DB", "perf_dashboard_staging")
+    monkeypatch.setenv("POSTGRES_USER", "perf_staging")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "secret")
+    cfg = data_store.resolve_postgres_config()
+    assert cfg is not None
+    assert cfg["host"] == "postgresql.perf-aidashboard.svc"
+    assert cfg["port"] == 5432
+    assert cfg["dbname"] == "perf_dashboard_staging"
+    assert cfg["user"] == "perf_staging"
+    assert "secret" not in cfg["display_target"]
+    assert data_store.get_data_source() == "PostgreSQL"
+
+    # DATA_BACKEND=s3 disables PostgreSQL even when credentials are present
+    monkeypatch.setenv("DATA_BACKEND", "s3")
+    monkeypatch.setenv("S3_BUCKET", "bench-bucket")
+    assert data_store.resolve_postgres_config() is None
+    assert data_store.get_data_source() == "S3"
+
+    # POSTGRES_URL takes precedence when DATA_BACKEND=postgres
+    monkeypatch.setenv("DATA_BACKEND", "postgres")
+    monkeypatch.setenv("POSTGRES_URL", "postgresql://u:pw@pg-host:5432/mydb")
+    url_cfg = data_store.resolve_postgres_config()
+    assert url_cfg is not None
+    assert url_cfg["conninfo"] == "postgresql://u:pw@pg-host:5432/mydb"
+    assert "pw" not in url_cfg["display_target"]
+
+
+def test_format_postgres_dataframe_restores_csv_contract():
+    from datetime import datetime, timezone
+
+    rhaiis_raw = pd.DataFrame(
+        [
+            {
+                "id": 1,
+                "row_hash": "a" * 64,
+                "ingested_at": datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc),
+                "model": "m1",
+                "prompt_toks": 1000,
+                "output_toks": 500,
+                "tp": 4,
+                "dp": 1,
+                "measured_concurrency": 12.5,
+                "intended_concurrency": 16,
+                "measured_rps": 3.2,
+                "output_tok_per_sec": 1234.5,
+                "total_tok_per_sec": 2345.6,
+                "env_vars": {"VLLM_FLAG": "1"},
+                "extra_metadata": {"custom_metric": 99},
+            }
+        ]
+    )
+    formatted = data_store._format_postgres_dataframe("rhaiis", rhaiis_raw)
+    assert "id" not in formatted.columns
+    assert "row_hash" not in formatted.columns
+    assert "ingested_at" not in formatted.columns
+    assert "extra_metadata" not in formatted.columns
+    assert formatted["prompt toks"].tolist() == [1000]
+    assert formatted["output toks"].tolist() == [500]
+    assert formatted["TP"].tolist() == [4]
+    assert formatted["DP"].tolist() == [1]
+    assert formatted["output_tok/sec"].tolist() == [1234.5]
+    assert formatted["env_vars"].tolist() == ['{"VLLM_FLAG":"1"}']
+    assert formatted["custom_metric"].tolist() == [99]
+
+    # Omni keeps lowercase tp/dp/measured_concurrency and formats timestamp_utc to UTC ISO string
+    omni_raw = pd.DataFrame(
+        [
+            {
+                "id": 10,
+                "row_hash": "b" * 64,
+                "ingested_at": datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc),
+                "run_key": "rk-1",
+                "timestamp_utc": datetime(2026, 7, 8, 3, 2, 26, tzinfo=timezone.utc),
+                "tp": 1,
+                "measured_concurrency": 16.0,
+                "extra_metadata": {},
+            },
+            {
+                "id": 11,
+                "row_hash": "c" * 64,
+                "ingested_at": datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc),
+                "run_key": "rk-2",
+                "timestamp_utc": None,
+                "tp": 1,
+                "measured_concurrency": 32.0,
+                "extra_metadata": {},
+            },
+        ]
+    )
+    omni_fmt = data_store._format_postgres_dataframe("omni", omni_raw)
+    assert "tp" in omni_fmt.columns and "TP" not in omni_fmt.columns
+    assert "measured_concurrency" in omni_fmt.columns
+    assert omni_fmt["timestamp_utc"].iloc[0] == "2026-07-08T03:02:26Z"
+    assert pd.isna(omni_fmt["timestamp_utc"].iloc[1])
+
+
+def test_postgres_load_uses_version_token_cache_and_reloads_on_change(
+    tmp_path, monkeypatch
+):
+    _clear_postgres_env(monkeypatch)
+    monkeypatch.setenv("DATA_BACKEND", "postgres")
+    monkeypatch.setenv("POSTGRES_HOST", "pg.local")
+    monkeypatch.setenv("POSTGRES_DB", "perf_dashboard_staging")
+    monkeypatch.setenv("POSTGRES_USER", "perf_staging")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+    monkeypatch.delenv("S3_BUCKET", raising=False)
+
+    fallback_csv = tmp_path / "fallback.csv"
+    pd.DataFrame({"model": ["fallback"]}).to_csv(fallback_csv, index=False)
+
+    state = {"meta": (1, 1, "2026-12-30T20:00:00+00:00", 1), "rows": ["m1"]}
+    read_calls = 0
+
+    def fake_meta(dataset, pg_config):
+        assert dataset == "rhaiis"
+        return state["meta"]
+
+    def fake_read(dataset, pg_config=None):
+        nonlocal read_calls
+        read_calls += 1
+        return pd.DataFrame({"model": list(state["rows"])})
+
+    with (
+        patch("data_store.query_postgres_version_metadata", side_effect=fake_meta),
+        patch("data_store.read_dataset_from_postgres", side_effect=fake_read),
+    ):
+        df1, tok1 = data_store.load_raw_dataset("rhaiis", str(fallback_csv))
+        assert tok1.startswith("pg:")
+        assert df1["model"].tolist() == ["m1"]
+        assert read_calls == 1
+
+        # TTL expires with identical DB state -> no full table reload
+        data_store._get_postgres_version_token.clear()
+        df2, tok2 = data_store.load_raw_dataset("rhaiis", str(fallback_csv))
+        assert tok2 == tok1
+        assert read_calls == 1
+
+        # New ingestion arrives -> version token changes -> reloads once
+        state["meta"] = (2, 2, "2026-12-30T20:05:00+00:00", 2)
+        state["rows"] = ["m1", "m2"]
+        data_store._get_postgres_version_token.clear()
+        df3, tok3 = data_store.load_raw_dataset("rhaiis", str(fallback_csv))
+        assert tok3 != tok1
+        assert df3["model"].tolist() == ["m1", "m2"]
+        assert read_calls == 2
+
+
+def test_postgres_empty_table_and_errors_fall_back_to_s3_then_local(
+    tmp_path, monkeypatch
+):
+    _clear_postgres_env(monkeypatch)
+    monkeypatch.setenv("DATA_BACKEND", "postgres")
+    monkeypatch.setenv("POSTGRES_HOST", "pg.local")
+    monkeypatch.setenv("POSTGRES_DB", "perf_dashboard_prod")
+    monkeypatch.setenv("POSTGRES_USER", "perf_prod")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+    monkeypatch.setenv("S3_BUCKET", "bench-bucket")
+    monkeypatch.setenv("S3_KEY_OMNI", "omni.csv")
+
+    local_csv = tmp_path / "omni.csv"
+    pd.DataFrame({"model": ["local-omni"]}).to_csv(local_csv, index=False)
+    s3_head = {
+        "ETag": '"s3-etag-1"',
+        "LastModified": "2026-12-30T00:00:00Z",
+        "ContentLength": 20,
+    }
+    s3_bytes = b"model\ns3-omni\n"
+
+    # Case 1: Postgres table is empty (0 rows) -> falls back to S3
+    with (
+        patch(
+            "data_store.query_postgres_version_metadata",
+            return_value=(0, 0, "", 0),
+        ),
+        patch("data_store.head_s3_object", return_value=s3_head),
+        patch("data_store.read_s3_object", return_value=s3_bytes),
+    ):
+        df, tok = data_store.load_raw_dataset("omni", str(local_csv))
+        assert tok.startswith("s3:")
+        assert df["model"].tolist() == ["s3-omni"]
+
+    data_store.clear_data_caches()
+
+    # Case 2: Postgres metadata succeeds, query fails -> falls back to S3
+    with (
+        patch(
+            "data_store.query_postgres_version_metadata",
+            return_value=(5, 5, "2026-12-30T00:00:00+00:00", 1),
+        ),
+        patch(
+            "data_store.read_dataset_from_postgres",
+            side_effect=RuntimeError("connection reset"),
+        ),
+        patch("data_store.head_s3_object", return_value=s3_head),
+        patch("data_store.read_s3_object", return_value=s3_bytes),
+    ):
+        df, tok = data_store.load_raw_dataset("omni", str(local_csv))
+        assert tok.startswith("s3:")
+        assert df["model"].tolist() == ["s3-omni"]
+
+    data_store.clear_data_caches()
+
+    # Case 3: Both Postgres and S3 fail -> falls back to local CSV
+    with (
+        patch(
+            "data_store.query_postgres_version_metadata",
+            side_effect=RuntimeError("pg down"),
+        ),
+        patch("data_store.head_s3_object", side_effect=RuntimeError("s3 down")),
+    ):
+        df, tok = data_store.load_raw_dataset("omni", str(local_csv))
+        assert tok.startswith("local:")
+        assert df["model"].tolist() == ["local-omni"]
+
+
+def test_explicit_bucket_arg_bypasses_postgres(tmp_path, monkeypatch):
+    _clear_postgres_env(monkeypatch)
+    monkeypatch.setenv("DATA_BACKEND", "postgres")
+    monkeypatch.setenv("POSTGRES_HOST", "pg.local")
+    monkeypatch.setenv("POSTGRES_DB", "perf_dashboard_prod")
+    monkeypatch.setenv("POSTGRES_USER", "perf_prod")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+
+    local_csv = tmp_path / "rhaiis.csv"
+    pd.DataFrame({"model": ["local"]}).to_csv(local_csv, index=False)
+    s3_head = {
+        "ETag": '"explicit-etag"',
+        "LastModified": "2026-12-30T00:00:00Z",
+        "ContentLength": 15,
+    }
+
+    with (
+        patch(
+            "data_store.query_postgres_version_metadata",
+            side_effect=AssertionError("Postgres should not be called"),
+        ),
+        patch("data_store.head_s3_object", return_value=s3_head),
+        patch("data_store.read_s3_object", return_value=b"model\nexplicit-s3\n"),
+    ):
+        df, tok = data_store.load_raw_dataset(
+            "rhaiis", str(local_csv), bucket="explicit-bucket", key="k.csv"
+        )
+        assert tok.startswith("s3:")
+        assert df["model"].tolist() == ["explicit-s3"]

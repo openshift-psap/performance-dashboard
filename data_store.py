@@ -1,15 +1,18 @@
-"""Unified data-access layer for dashboard CSV datasets (S3 and local).
+"""Unified data-access layer for dashboard datasets (PostgreSQL, S3, and local CSV).
 
-Centralizes S3 authentication, ETag/mtime-based cache invalidation, and
-DataFrame loading across all dashboard views so future backend swaps
-(e.g., Parquet or PostgreSQL) stay isolated to this module.
+Centralizes PostgreSQL and S3 authentication, lightweight version-token cache
+invalidation, and DataFrame loading across all dashboard views so backend
+transitions stay isolated to this module.
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import logging
 import os
+from datetime import datetime, timezone
 from typing import Any, cast
 
 import pandas as pd
@@ -17,31 +20,57 @@ import streamlit as st
 
 logger = logging.getLogger(__name__)
 
-# Check S3 metadata (ETag via head_object) at most once every 3 minutes.
-# The full CSV is only downloaded and re-parsed when the ETag changes.
+# Check backend version metadata (Postgres row/ingestion state or S3 ETag) at
+# most once every 3 minutes. Full datasets are only reloaded when metadata changes.
 DEFAULT_REFRESH_TTL_SECONDS = 180
 MAX_CACHED_DATASETS = 16
+DEFAULT_POSTGRES_CONNECT_TIMEOUT = 5
 
-DATASET_CONFIGS: dict[str, dict[str, str]] = {
+_POSTGRES_INTERNAL_COLUMNS = frozenset(
+    {"id", "row_hash", "ingested_at", "extra_metadata"}
+)
+
+_GUIDELLM_DB_TO_CSV: dict[str, str] = {
+    "prompt_toks": "prompt toks",
+    "output_toks": "output toks",
+    "tp": "TP",
+    "dp": "DP",
+    "ep": "EP",
+    "measured_concurrency": "measured concurrency",
+    "intended_concurrency": "intended concurrency",
+    "measured_rps": "measured rps",
+    "output_tok_per_sec": "output_tok/sec",
+    "total_tok_per_sec": "total_tok/sec",
+}
+
+DATASET_CONFIGS: dict[str, dict[str, Any]] = {
     "rhaiis": {
         "s3_key_env": "S3_KEY",
         "default_s3_key": "consolidated_dashboard.csv",
         "default_local_path": "consolidated_dashboard.csv",
+        "postgres_table": "rhaiis_benchmarks",
+        "db_to_csv_columns": _GUIDELLM_DB_TO_CSV,
     },
     "llmd": {
         "s3_key_env": "S3_KEY_LLMD",
         "default_s3_key": "llmd-dashboard.csv",
         "default_local_path": "llmd-dashboard.csv",
+        "postgres_table": "llmd_benchmarks",
+        "db_to_csv_columns": _GUIDELLM_DB_TO_CSV,
     },
     "cpu": {
         "s3_key_env": "S3_KEY_CPU",
         "default_s3_key": "cpu_dashboard.csv",
         "default_local_path": "cpu_dashboard.csv",
+        "postgres_table": "cpu_benchmarks",
+        "db_to_csv_columns": _GUIDELLM_DB_TO_CSV,
     },
     "omni": {
         "s3_key_env": "S3_KEY_OMNI",
         "default_s3_key": "consolidated_dashboard_omni.csv",
         "default_local_path": "datasets/omni/consolidated_dashboard_omni.csv",
+        "postgres_table": "omni_benchmarks",
+        "db_to_csv_columns": {},
     },
 }
 
@@ -51,8 +80,104 @@ def _env_is_truthy(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
 
 
+def resolve_postgres_config(
+    *,
+    dsn: str | None = None,
+    host: str | None = None,
+    port: str | int | None = None,
+    dbname: str | None = None,
+    user: str | None = None,
+    password: str | None = None,
+    sslmode: str | None = None,
+    connect_timeout: int | None = None,
+) -> dict[str, Any] | None:
+    """Resolve PostgreSQL connection parameters from explicit args or env vars.
+
+    Supports ``DATA_BACKEND`` as a global override:
+    - ``s3``, ``csv``, or ``local`` disables PostgreSQL even if credentials exist.
+    - ``postgres``, ``postgresql``, ``auto``, or unset enables PostgreSQL when
+      ``POSTGRES_URL``/``DATABASE_URL`` or ``POSTGRES_HOST`` is configured.
+
+    Returns:
+        Connection dict suitable for ``psycopg.connect`` plus a safe
+        ``display_target`` string (without credentials), or ``None`` when
+        PostgreSQL is disabled or unconfigured.
+    """
+    backend = os.environ.get("DATA_BACKEND", "").strip().lower()
+    if backend in ("s3", "csv", "local") and dsn is None and host is None:
+        return None
+
+    timeout = (
+        connect_timeout
+        if connect_timeout is not None
+        else int(
+            os.environ.get(
+                "POSTGRES_CONNECT_TIMEOUT", str(DEFAULT_POSTGRES_CONNECT_TIMEOUT)
+            )
+        )
+    )
+
+    resolved_dsn = (
+        dsn
+        if dsn is not None
+        else (os.environ.get("POSTGRES_URL") or os.environ.get("DATABASE_URL") or "")
+    ).strip()
+    if resolved_dsn:
+        dsn_digest = hashlib.sha256(resolved_dsn.encode("utf-8")).hexdigest()[:12]
+        return {
+            "conninfo": resolved_dsn,
+            "connect_timeout": timeout,
+            "display_target": f"postgresql://<url:{dsn_digest}>",
+        }
+
+    resolved_host = (
+        host if host is not None else os.environ.get("POSTGRES_HOST", "")
+    ).strip()
+    if not resolved_host:
+        return None
+
+    resolved_port = str(
+        port if port is not None else os.environ.get("POSTGRES_PORT", "5432")
+    ).strip()
+    resolved_db = (
+        dbname if dbname is not None else os.environ.get("POSTGRES_DB", "")
+    ).strip()
+    resolved_user = (
+        user if user is not None else os.environ.get("POSTGRES_USER", "")
+    ).strip()
+    resolved_password = (
+        password if password is not None else os.environ.get("POSTGRES_PASSWORD", "")
+    )
+    resolved_sslmode = (
+        sslmode if sslmode is not None else os.environ.get("POSTGRES_SSLMODE", "")
+    ).strip()
+
+    if not resolved_db or not resolved_user:
+        return None
+
+    cfg: dict[str, Any] = {
+        "host": resolved_host,
+        "port": int(resolved_port) if resolved_port.isdigit() else resolved_port,
+        "dbname": resolved_db,
+        "user": resolved_user,
+        "password": resolved_password,
+        "connect_timeout": timeout,
+        "display_target": f"postgresql://{resolved_host}:{resolved_port}/{resolved_db}",
+    }
+    if resolved_sslmode:
+        cfg["sslmode"] = resolved_sslmode
+    return cfg
+
+
+def is_postgres_enabled() -> bool:
+    """Return whether PostgreSQL is currently enabled and configured."""
+    return resolve_postgres_config() is not None
+
+
 def get_data_source(bucket: str | None = None) -> str:
-    """Return 'S3' when an S3 bucket is configured, otherwise 'local'."""
+    """Return the active primary data source ('PostgreSQL', 'S3', or 'local')."""
+    if bucket is None and is_postgres_enabled():
+        return "PostgreSQL"
     effective_bucket = bucket if bucket is not None else os.environ.get("S3_BUCKET")
     return "S3" if effective_bucket else "local"
 
@@ -107,6 +232,188 @@ def normalize_int_string_series(series: pd.Series) -> pd.Series:
     if valid.any():
         result.loc[valid] = numeric.loc[valid].astype("int64").astype(str)
     return result
+
+
+def _open_postgres_connection(pg_config: dict[str, Any]) -> Any:
+    """Open a short-lived PostgreSQL connection using ``psycopg``."""
+    try:
+        import psycopg
+    except ImportError:
+        raise ImportError(
+            "psycopg is required for PostgreSQL access. "
+            "Install with: pip install 'psycopg[binary]'"
+        )
+
+    if "conninfo" in pg_config:
+        return psycopg.connect(
+            pg_config["conninfo"],
+            connect_timeout=pg_config["connect_timeout"],
+        )
+
+    kwargs = {
+        k: v for k, v in pg_config.items() if k not in ("display_target", "conninfo")
+    }
+    return psycopg.connect(**kwargs)
+
+
+def _format_postgres_dataframe(dataset: str, df: pd.DataFrame) -> pd.DataFrame:
+    """Normalize a PostgreSQL query result to match the dashboard CSV contract."""
+    if df.empty:
+        return df
+
+    # Unpack any forward-compatible JSONB extra_metadata columns before dropping internals
+    if "extra_metadata" in df.columns:
+        extra_series = df["extra_metadata"]
+        non_empty_extras = [
+            item for item in extra_series if isinstance(item, dict) and item
+        ]
+        if non_empty_extras:
+            extra_keys = sorted({k for item in non_empty_extras for k in item})
+            for key in extra_keys:
+                if key not in df.columns:
+                    df[key] = [
+                        item.get(key) if isinstance(item, dict) else None
+                        for item in extra_series
+                    ]
+
+    drop_cols = [c for c in df.columns if c in _POSTGRES_INTERNAL_COLUMNS]
+    if drop_cols:
+        df = df.drop(columns=drop_cols)
+
+    # Restore JSONB env_vars dicts back to JSON strings expected by dashboard.py
+    if "env_vars" in df.columns:
+        df["env_vars"] = df["env_vars"].map(
+            lambda v: json.dumps(v, sort_keys=True, separators=(",", ":"))
+            if isinstance(v, (dict, list))
+            else v
+        )
+
+    # Restore TIMESTAMPTZ values to ISO-8601 UTC strings matching Omni CSV format
+    if "timestamp_utc" in df.columns:
+        df["timestamp_utc"] = df["timestamp_utc"].map(
+            lambda v: None
+            if pd.isna(v)
+            else (
+                v.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                if isinstance(v, datetime)
+                else v
+            )
+        )
+
+    rename_map: dict[str, str] = DATASET_CONFIGS[dataset]["db_to_csv_columns"]
+    if rename_map:
+        applicable = {k: v for k, v in rename_map.items() if k in df.columns}
+        if applicable:
+            df = df.rename(columns=applicable)
+
+    return df
+
+
+def query_postgres_version_metadata(
+    dataset: str,
+    pg_config: dict[str, Any],
+) -> tuple[int, int, str, int]:
+    """Fetch lightweight dataset state from PostgreSQL for cache invalidation.
+
+    Returns:
+        Tuple of ``(row_count, max_id, max_ingested_at_iso, max_log_id)``.
+    """
+    from psycopg import sql as psql
+
+    table = DATASET_CONFIGS[dataset]["postgres_table"]
+    query = psql.SQL(
+        "SELECT "
+        "(SELECT count(*) FROM {tbl}), "
+        "(SELECT coalesce(max(id), 0) FROM {tbl}), "
+        "(SELECT max(ingested_at) FROM {tbl}), "
+        "(SELECT coalesce(max(id), 0) FROM dataset_ingestion_log "
+        "WHERE dataset = %s AND status = 'success')"
+    ).format(tbl=psql.Identifier(table))
+
+    with _open_postgres_connection(pg_config) as conn:
+        with conn.cursor() as cur:
+            cur.execute(query, (dataset,))
+            row = cur.fetchone()
+
+    if not row:
+        return (0, 0, "", 0)
+
+    row_count = int(row[0] or 0)
+    max_id = int(row[1] or 0)
+    max_ts = row[2].isoformat() if hasattr(row[2], "isoformat") else str(row[2] or "")
+    max_log_id = int(row[3] or 0)
+    return (row_count, max_id, max_ts, max_log_id)
+
+
+def read_dataset_from_postgres(
+    dataset: str,
+    pg_config: dict[str, Any] | None = None,
+) -> pd.DataFrame:
+    """Read an entire dataset table from PostgreSQL into a dashboard DataFrame."""
+    from psycopg import sql as psql
+
+    if dataset not in DATASET_CONFIGS:
+        raise ValueError(f"Unknown dataset: {dataset!r}")
+
+    cfg = pg_config or resolve_postgres_config()
+    if cfg is None:
+        raise RuntimeError("PostgreSQL is not configured")
+
+    table = DATASET_CONFIGS[dataset]["postgres_table"]
+    query = psql.SQL("SELECT * FROM {tbl} ORDER BY id ASC").format(
+        tbl=psql.Identifier(table)
+    )
+
+    with _open_postgres_connection(cfg) as conn:
+        with conn.cursor() as cur:
+            cur.execute(query)
+            columns = [desc.name for desc in (cur.description or [])]
+            rows = cur.fetchall()
+
+    df = pd.DataFrame(rows, columns=columns)
+    return _format_postgres_dataframe(dataset, df)
+
+
+@st.cache_data(
+    ttl=DEFAULT_REFRESH_TTL_SECONDS,
+    max_entries=MAX_CACHED_DATASETS,
+    show_spinner=False,
+)
+def _get_postgres_version_token(
+    dataset: str,
+    display_target: str,
+) -> str | None:
+    """Return a cache key derived from PostgreSQL table/log metadata (checked per TTL).
+
+    Returns ``None`` if PostgreSQL is unreachable or if the target table has
+    zero rows so callers can transparently fall back to S3/local CSV.
+    """
+    pg_config = resolve_postgres_config()
+    if pg_config is None:
+        return None
+    try:
+        row_count, max_id, max_ts, max_log_id = query_postgres_version_metadata(
+            dataset, pg_config
+        )
+        if row_count == 0:
+            logger.info(
+                "PostgreSQL table for dataset '%s' at %s is empty; "
+                "falling back to S3/local source",
+                dataset,
+                display_target,
+            )
+            return None
+        table = DATASET_CONFIGS[dataset]["postgres_table"]
+        return f"pg:{display_target}/{table}:{row_count}:{max_id}:{max_ts}:{max_log_id}"
+    except Exception as exc:
+        logger.warning(
+            "PostgreSQL metadata check failed for dataset '%s' at %s (%s); "
+            "will fall back to S3/local source",
+            dataset,
+            display_target,
+            exc,
+        )
+        return None
 
 
 def _create_s3_client_and_head(
@@ -348,9 +655,10 @@ def get_dataset_version_token(
 ) -> tuple[str, str, str]:
     """Resolve the active backend source and version token for a dataset.
 
-    For S3 datasets, checks object metadata (ETag/LastModified/size) at most
-    once per ``DEFAULT_REFRESH_TTL_SECONDS``. If S3 metadata lookup fails,
-    falls back to the local CSV file.
+    Checks backends in priority order:
+    1. PostgreSQL (when configured and table is non-empty)
+    2. S3 (when ``S3_BUCKET`` is configured)
+    3. Local CSV fallback
 
     Returns:
         Tuple of ``(source_kind, version_token, resolved_location)``.
@@ -364,6 +672,21 @@ def get_dataset_version_token(
             region=region,
         )
     )
+    if bucket is None:
+        pg_config = resolve_postgres_config()
+        if pg_config is not None:
+            pg_token = _get_postgres_version_token(
+                dataset,
+                pg_config["display_target"],
+            )
+            if pg_token is not None:
+                table = DATASET_CONFIGS[dataset]["postgres_table"]
+                return (
+                    "postgres",
+                    pg_token,
+                    f"{pg_config['display_target']}/{table}",
+                )
+
     if resolved_bucket:
         s3_token = _get_s3_version_token(
             resolved_bucket,
@@ -380,6 +703,7 @@ def get_dataset_version_token(
 @st.cache_data(max_entries=MAX_CACHED_DATASETS, show_spinner=False)
 def _load_raw_dataset_cached(
     source_kind: str,
+    dataset: str,
     bucket: str | None,
     key: str,
     region: str,
@@ -387,12 +711,65 @@ def _load_raw_dataset_cached(
     version_token: str,
 ) -> pd.DataFrame:
     """Load and cache a raw DataFrame keyed by its backend version token."""
+    if source_kind == "postgres":
+        df = read_dataset_from_postgres(dataset)
+        logger.info("Loaded dataset '%s' from PostgreSQL (%s)", dataset, version_token)
+        return df
     if source_kind == "s3" and bucket:
         df = read_csv_from_s3(bucket, key, region)
         logger.info("Loaded CSV from s3://%s/%s (%s)", bucket, key, version_token)
         return df
     logger.info("Loading CSV from local file: %s", local_path)
     return pd.read_csv(local_path, low_memory=False)
+
+
+def _load_s3_or_local_dataset(
+    dataset: str,
+    resolved_bucket: str | None,
+    resolved_key: str,
+    resolved_region: str,
+    resolved_local: str,
+    s3_token: str | None = None,
+) -> tuple[pd.DataFrame, str]:
+    """Load from S3 when available, falling back to local CSV on any failure."""
+    if resolved_bucket:
+        effective_s3_token = (
+            s3_token
+            if s3_token is not None
+            else _get_s3_version_token(resolved_bucket, resolved_key, resolved_region)
+        )
+        if effective_s3_token is not None:
+            try:
+                df = _load_raw_dataset_cached(
+                    "s3",
+                    dataset,
+                    resolved_bucket,
+                    resolved_key,
+                    resolved_region,
+                    resolved_local,
+                    effective_s3_token,
+                )
+                return df, effective_s3_token
+            except Exception as s3_error:
+                logger.warning(
+                    "S3 load failed for s3://%s/%s (%s); falling back to local file %s",
+                    resolved_bucket,
+                    resolved_key,
+                    s3_error,
+                    resolved_local,
+                )
+
+    local_token = get_local_version_token(resolved_local)
+    df = _load_raw_dataset_cached(
+        "local",
+        dataset,
+        None,
+        resolved_key,
+        resolved_region,
+        resolved_local,
+        local_token,
+    )
+    return df, local_token
 
 
 def load_raw_dataset(
@@ -403,11 +780,14 @@ def load_raw_dataset(
     key: str | None = None,
     region: str | None = None,
 ) -> tuple[pd.DataFrame, str]:
-    """Load a raw dataset DataFrame using ETag/mtime-aware caching.
+    """Load a raw dataset DataFrame using version-token-aware caching.
+
+    Uses PostgreSQL when enabled and available, automatically falling back to
+    S3 and then the local CSV file if PostgreSQL is unreachable or empty.
 
     Args:
         dataset: Logical dataset name ('rhaiis', 'llmd', 'cpu', 'omni').
-        file_path: Local CSV path (used directly or as fallback when S3 fails).
+        file_path: Local CSV path (used directly or as fallback).
         bucket: Optional S3 bucket override.
         key: Optional S3 key override.
         region: Optional AWS region override.
@@ -427,42 +807,50 @@ def load_raw_dataset(
     source_kind, version_token, _ = get_dataset_version_token(
         dataset,
         resolved_local,
-        bucket=resolved_bucket,
+        bucket=bucket,
         key=resolved_key,
         region=resolved_region,
     )
-    if source_kind == "s3" and resolved_bucket:
+    if source_kind == "postgres":
         try:
             df = _load_raw_dataset_cached(
-                "s3",
-                resolved_bucket,
+                "postgres",
+                dataset,
+                None,
                 resolved_key,
                 resolved_region,
                 resolved_local,
                 version_token,
             )
             return df, version_token
-        except Exception as s3_error:
+        except Exception as pg_error:
             logger.warning(
-                "S3 load failed for s3://%s/%s (%s); falling back to local file %s",
-                resolved_bucket,
-                resolved_key,
-                s3_error,
-                resolved_local,
+                "PostgreSQL load failed for dataset '%s' (%s); "
+                "falling back to S3/local source",
+                dataset,
+                pg_error,
             )
-            local_token = get_local_version_token(resolved_local)
-            df = _load_raw_dataset_cached(
-                "local",
-                None,
+            return _load_s3_or_local_dataset(
+                dataset,
+                resolved_bucket,
                 resolved_key,
                 resolved_region,
                 resolved_local,
-                local_token,
             )
-            return df, local_token
+
+    if source_kind == "s3" and resolved_bucket:
+        return _load_s3_or_local_dataset(
+            dataset,
+            resolved_bucket,
+            resolved_key,
+            resolved_region,
+            resolved_local,
+            s3_token=version_token,
+        )
 
     df = _load_raw_dataset_cached(
         "local",
+        dataset,
         None,
         resolved_key,
         resolved_region,
@@ -473,6 +861,7 @@ def load_raw_dataset(
 
 
 def clear_data_caches() -> None:
-    """Clear cached S3 metadata tokens and raw dataset DataFrames."""
+    """Clear cached backend metadata tokens and raw dataset DataFrames."""
+    _get_postgres_version_token.clear()
     _get_s3_version_token.clear()
     _load_raw_dataset_cached.clear()
