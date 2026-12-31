@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: cloudbeaver
+  namespace: perf-aidashboard
+  labels:
+    app: cloudbeaver
+    app.kubernetes.io/name: cloudbeaver
+    app.kubernetes.io/component: db-admin
+    app.kubernetes.io/part-of: perf-aidashboard
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8978
+      targetPort: 8978
+      protocol: TCP
+  selector:
+    app: cloudbeaver
