@@ -406,6 +406,65 @@ export S3_REGION='us-east-1'
 streamlit run dashboard.py
 ```
 
+#### PostgreSQL Configuration (Optional)
+
+The dashboard can load all datasets (`rhaiis`, `llmd`, `cpu`, `omni`) directly from PostgreSQL instead of CSVs, with automatic fallback to S3 and then local CSV files.
+
+| Variable                   | Description                                                                                              | Default  |
+| -------------------------- | -------------------------------------------------------------------------------------------------------- | -------- |
+| `DATA_BACKEND`             | Backend selector (`postgres`, `auto`, `s3`, `local`); `s3`/`local` disables Postgres                     | `auto`   |
+| `POSTGRES_URL`             | Full PostgreSQL connection URI (alternative to discrete `POSTGRES_*` vars; `DATABASE_URL` also accepted) | _(none)_ |
+| `POSTGRES_HOST`            | PostgreSQL hostname (e.g., `postgresql.perf-aidashboard.svc` in-cluster or `127.0.0.1` via port-forward) | _(none)_ |
+| `POSTGRES_PORT`            | PostgreSQL port                                                                                          | `5432`   |
+| `POSTGRES_DB`              | Database name (`perf_dashboard_prod` or `perf_dashboard_staging`)                                        | _(none)_ |
+| `POSTGRES_USER`            | Database role (`perf_prod` or `perf_staging`)                                                            | _(none)_ |
+| `POSTGRES_PASSWORD`        | Database password                                                                                        | _(none)_ |
+| `POSTGRES_SSLMODE`         | Optional PostgreSQL SSL mode (e.g., `prefer`, `require`)                                                 | _(none)_ |
+| `POSTGRES_CONNECT_TIMEOUT` | Connection timeout in seconds before falling back to S3/local                                            | `5`      |
+
+**Behavior:**
+
+- When `DATA_BACKEND=postgres` (or unset/`auto` with `POSTGRES_HOST` or `POSTGRES_URL` set), `data_store.py` checks lightweight table/ingestion metadata every 180 seconds and only reloads full tables when new data arrives.
+- If PostgreSQL is unreachable or a dataset table is empty, the dashboard automatically falls back to S3 (when `S3_BUCKET` is set) and then to local CSV files.
+- Set `DATA_BACKEND=s3` to force S3/local mode even when PostgreSQL credentials are present.
+
+#### Local Testing with PostgreSQL
+
+1. **Install the PostgreSQL driver** in your virtual environment (also included in `requirements.txt`):
+
+   ```bash
+   pip install 'psycopg[binary]==3.3.11'
+   ```
+
+2. **Terminal 1 — Port-forward PostgreSQL** from OpenShift (requires Red Hat VPN):
+
+   ```bash
+   oc -n perf-aidashboard port-forward svc/postgresql 15432:5432
+   ```
+
+3. **Terminal 2 — Launch Streamlit** against `perf_dashboard_prod` (or swap to `perf_dashboard_staging` / `perf_staging` / `STAGING_DB_PASSWORD` for staging):
+
+   ```bash
+   export DATA_BACKEND=postgres
+   export POSTGRES_HOST=127.0.0.1
+   export POSTGRES_PORT=15432
+   export POSTGRES_DB=perf_dashboard_prod
+   export POSTGRES_USER=perf_prod
+   export POSTGRES_PASSWORD='<your-db-password>'
+   unset S3_BUCKET
+   streamlit run dashboard.py
+   ```
+
+   If you have the local gitignored secret file `deploy/openshift-postgresql-secret.local.yaml`, you can load `POSTGRES_PASSWORD` directly instead of pasting it:
+
+   ```bash
+   F=deploy/openshift-postgresql-secret.local.yaml
+   P=$(awk '/PROD_DB_PASSWORD/{print $2}' $F)
+   export POSTGRES_PASSWORD=${P//\"/}
+   ```
+
+   Open http://localhost:8501 and verify the terminal logs show `Loaded dataset '...' from PostgreSQL`.
+
 ### Data Requirements
 
 - **CSV Format**: Must include columns for model, version, accelerator, TP, metrics
