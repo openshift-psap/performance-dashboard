@@ -6,3 +6,4 @@ boto3==1.35.0
 pyarrow==24.0.0
 tornado==6.5.5
 mlflow-skinny==3.10.0
+psycopg[binary]==3.3.11
