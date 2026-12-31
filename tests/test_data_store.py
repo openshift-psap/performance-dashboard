@@ -700,10 +700,7 @@ def test_explicit_bucket_arg_bypasses_postgres(tmp_path, monkeypatch):
     }
 
     with (
-        patch(
-            "data_store.query_postgres_version_metadata",
-            side_effect=AssertionError("Postgres should not be called"),
-        ),
+        patch("data_store.query_postgres_version_metadata") as mock_pg_meta,
         patch("data_store.head_s3_object", return_value=s3_head),
         patch("data_store.read_s3_object", return_value=b"model\nexplicit-s3\n"),
     ):
@@ -712,3 +709,91 @@ def test_explicit_bucket_arg_bypasses_postgres(tmp_path, monkeypatch):
         )
         assert tok.startswith("s3:")
         assert df["model"].tolist() == ["explicit-s3"]
+        mock_pg_meta.assert_not_called()
+
+
+def test_blank_postgres_timeout_does_not_break_unconfigured_fallback(monkeypatch):
+    _clear_postgres_env(monkeypatch)
+    monkeypatch.delenv("S3_BUCKET", raising=False)
+    monkeypatch.setenv("POSTGRES_CONNECT_TIMEOUT", "")
+    assert data_store.resolve_postgres_config() is None
+    assert data_store.get_data_source() == "local"
+
+    monkeypatch.setenv("POSTGRES_HOST", "pg.local")
+    monkeypatch.setenv("POSTGRES_DB", "perf_dashboard_staging")
+    monkeypatch.setenv("POSTGRES_USER", "perf_staging")
+    cfg = data_store.resolve_postgres_config()
+    assert cfg is not None
+    assert cfg["connect_timeout"] == data_store.DEFAULT_POSTGRES_CONNECT_TIMEOUT
+    assert (
+        cfg["statement_timeout_ms"] == data_store.DEFAULT_POSTGRES_STATEMENT_TIMEOUT_MS
+    )
+    assert cfg["lock_timeout_ms"] == data_store.DEFAULT_POSTGRES_LOCK_TIMEOUT_MS
+
+
+def test_open_postgres_connection_sets_query_deadlines_and_keepalives(monkeypatch):
+    import sys
+    import types
+
+    captured: list[tuple[tuple, dict]] = []
+    fake_psycopg = types.ModuleType("psycopg")
+
+    def fake_connect(*args, **kwargs):
+        captured.append((args, kwargs))
+        return object()
+
+    fake_psycopg.connect = fake_connect  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+
+    data_store._open_postgres_connection(
+        {
+            "host": "pg.local",
+            "port": 5432,
+            "dbname": "perf_dashboard_staging",
+            "user": "perf_staging",
+            "password": "pw",
+            "connect_timeout": 5,
+            "statement_timeout_ms": 15000,
+            "lock_timeout_ms": 3000,
+            "display_target": "postgresql://pg.local:5432/perf_dashboard_staging",
+        }
+    )
+    args, kwargs = captured[-1]
+    assert args == ()
+    assert kwargs["options"] == "-c statement_timeout=15000 -c lock_timeout=3000"
+    assert kwargs["connect_timeout"] == 5
+    assert kwargs["keepalives"] == 1
+    assert "statement_timeout_ms" not in kwargs
+    assert "display_target" not in kwargs
+
+
+def test_empty_postgres_dataframe_is_not_cached_and_falls_back(tmp_path, monkeypatch):
+    _clear_postgres_env(monkeypatch)
+    monkeypatch.setenv("DATA_BACKEND", "postgres")
+    monkeypatch.setenv("POSTGRES_HOST", "pg.local")
+    monkeypatch.setenv("POSTGRES_DB", "perf_dashboard_prod")
+    monkeypatch.setenv("POSTGRES_USER", "perf_prod")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "pw")
+    monkeypatch.delenv("S3_BUCKET", raising=False)
+
+    local_csv = tmp_path / "rhaiis.csv"
+    pd.DataFrame({"model": ["local-fallback"]}).to_csv(local_csv, index=False)
+
+    with (
+        patch(
+            "data_store.query_postgres_version_metadata",
+            return_value=(10, 10, "2026-12-30T00:00:00+00:00", 1),
+        ),
+        patch(
+            "data_store.read_dataset_from_postgres",
+            side_effect=[pd.DataFrame(), pd.DataFrame({"model": ["pg-recovered"]})],
+        ),
+    ):
+        df1, tok1 = data_store.load_raw_dataset("rhaiis", str(local_csv))
+        assert tok1.startswith("local:")
+        assert df1["model"].tolist() == ["local-fallback"]
+
+        # Empty DataFrame was not cached; next call loads recovered Postgres rows.
+        df2, tok2 = data_store.load_raw_dataset("rhaiis", str(local_csv))
+        assert tok2.startswith("pg:")
+        assert df2["model"].tolist() == ["pg-recovered"]
