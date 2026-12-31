@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_REFRESH_TTL_SECONDS = 180
 MAX_CACHED_DATASETS = 16
 DEFAULT_POSTGRES_CONNECT_TIMEOUT = 5
+DEFAULT_POSTGRES_STATEMENT_TIMEOUT_MS = 30_000
+DEFAULT_POSTGRES_LOCK_TIMEOUT_MS = 5_000
 
 _POSTGRES_INTERNAL_COLUMNS = frozenset(
     {"id", "row_hash", "ingested_at", "extra_metadata"}
@@ -80,6 +82,20 @@ def _env_is_truthy(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
 
 
+def _parse_positive_int_env(
+    env_name: str,
+    default: int,
+    explicit: int | None = None,
+) -> int:
+    """Parse a positive integer setting from an explicit arg or env var."""
+    if explicit is not None:
+        return int(explicit)
+    raw = os.environ.get(env_name, "").strip()
+    if not raw:
+        return default
+    return int(raw)
+
+
 def resolve_postgres_config(
     *,
     dsn: str | None = None,
@@ -90,6 +106,8 @@ def resolve_postgres_config(
     password: str | None = None,
     sslmode: str | None = None,
     connect_timeout: int | None = None,
+    statement_timeout_ms: int | None = None,
+    lock_timeout_ms: int | None = None,
 ) -> dict[str, Any] | None:
     """Resolve PostgreSQL connection parameters from explicit args or env vars.
 
@@ -107,26 +125,33 @@ def resolve_postgres_config(
     if backend in ("s3", "csv", "local") and dsn is None and host is None:
         return None
 
-    timeout = (
-        connect_timeout
-        if connect_timeout is not None
-        else int(
-            os.environ.get(
-                "POSTGRES_CONNECT_TIMEOUT", str(DEFAULT_POSTGRES_CONNECT_TIMEOUT)
-            )
-        )
-    )
-
     resolved_dsn = (
         dsn
         if dsn is not None
         else (os.environ.get("POSTGRES_URL") or os.environ.get("DATABASE_URL") or "")
     ).strip()
     if resolved_dsn:
+        timeout = _parse_positive_int_env(
+            "POSTGRES_CONNECT_TIMEOUT",
+            DEFAULT_POSTGRES_CONNECT_TIMEOUT,
+            connect_timeout,
+        )
+        stmt_timeout = _parse_positive_int_env(
+            "POSTGRES_STATEMENT_TIMEOUT_MS",
+            DEFAULT_POSTGRES_STATEMENT_TIMEOUT_MS,
+            statement_timeout_ms,
+        )
+        lock_timeout = _parse_positive_int_env(
+            "POSTGRES_LOCK_TIMEOUT_MS",
+            DEFAULT_POSTGRES_LOCK_TIMEOUT_MS,
+            lock_timeout_ms,
+        )
         dsn_digest = hashlib.sha256(resolved_dsn.encode("utf-8")).hexdigest()[:12]
         return {
             "conninfo": resolved_dsn,
             "connect_timeout": timeout,
+            "statement_timeout_ms": stmt_timeout,
+            "lock_timeout_ms": lock_timeout,
             "display_target": f"postgresql://<url:{dsn_digest}>",
         }
 
@@ -155,6 +180,22 @@ def resolve_postgres_config(
     if not resolved_db or not resolved_user:
         return None
 
+    timeout = _parse_positive_int_env(
+        "POSTGRES_CONNECT_TIMEOUT",
+        DEFAULT_POSTGRES_CONNECT_TIMEOUT,
+        connect_timeout,
+    )
+    stmt_timeout = _parse_positive_int_env(
+        "POSTGRES_STATEMENT_TIMEOUT_MS",
+        DEFAULT_POSTGRES_STATEMENT_TIMEOUT_MS,
+        statement_timeout_ms,
+    )
+    lock_timeout = _parse_positive_int_env(
+        "POSTGRES_LOCK_TIMEOUT_MS",
+        DEFAULT_POSTGRES_LOCK_TIMEOUT_MS,
+        lock_timeout_ms,
+    )
+
     cfg: dict[str, Any] = {
         "host": resolved_host,
         "port": int(resolved_port) if resolved_port.isdigit() else resolved_port,
@@ -162,6 +203,8 @@ def resolve_postgres_config(
         "user": resolved_user,
         "password": resolved_password,
         "connect_timeout": timeout,
+        "statement_timeout_ms": stmt_timeout,
+        "lock_timeout_ms": lock_timeout,
         "display_target": f"postgresql://{resolved_host}:{resolved_port}/{resolved_db}",
     }
     if resolved_sslmode:
@@ -235,7 +278,7 @@ def normalize_int_string_series(series: pd.Series) -> pd.Series:
 
 
 def _open_postgres_connection(pg_config: dict[str, Any]) -> Any:
-    """Open a short-lived PostgreSQL connection using ``psycopg``."""
+    """Open a short-lived PostgreSQL connection with query/lock deadlines."""
     try:
         import psycopg
     except ImportError:
@@ -244,15 +287,33 @@ def _open_postgres_connection(pg_config: dict[str, Any]) -> Any:
             "Install with: pip install 'psycopg[binary]'"
         )
 
-    if "conninfo" in pg_config:
-        return psycopg.connect(
-            pg_config["conninfo"],
-            connect_timeout=pg_config["connect_timeout"],
-        )
-
-    kwargs = {
-        k: v for k, v in pg_config.items() if k not in ("display_target", "conninfo")
+    stmt_ms = int(
+        pg_config.get("statement_timeout_ms", DEFAULT_POSTGRES_STATEMENT_TIMEOUT_MS)
+    )
+    lock_ms = int(pg_config.get("lock_timeout_ms", DEFAULT_POSTGRES_LOCK_TIMEOUT_MS))
+    common_kwargs: dict[str, Any] = {
+        "connect_timeout": pg_config.get(
+            "connect_timeout", DEFAULT_POSTGRES_CONNECT_TIMEOUT
+        ),
+        "options": f"-c statement_timeout={stmt_ms} -c lock_timeout={lock_ms}",
+        "keepalives": 1,
+        "keepalives_idle": 15,
+        "keepalives_interval": 5,
+        "keepalives_count": 3,
     }
+
+    if "conninfo" in pg_config:
+        return psycopg.connect(pg_config["conninfo"], **common_kwargs)
+
+    excluded = {
+        "display_target",
+        "conninfo",
+        "connect_timeout",
+        "statement_timeout_ms",
+        "lock_timeout_ms",
+    }
+    kwargs = {k: v for k, v in pg_config.items() if k not in excluded}
+    kwargs.update(common_kwargs)
     return psycopg.connect(**kwargs)
 
 
@@ -713,6 +774,11 @@ def _load_raw_dataset_cached(
     """Load and cache a raw DataFrame keyed by its backend version token."""
     if source_kind == "postgres":
         df = read_dataset_from_postgres(dataset)
+        if df.empty:
+            raise RuntimeError(
+                f"PostgreSQL returned empty dataset for {dataset!r}; "
+                "falling back to S3/local source"
+            )
         logger.info("Loaded dataset '%s' from PostgreSQL (%s)", dataset, version_token)
         return df
     if source_kind == "s3" and bucket:
